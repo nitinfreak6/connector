@@ -328,14 +328,16 @@ class OdooDispatchService
         return $state !== null && $state !== '' ? (string) $state : null;
     }
 
+    /**
+     * Odoo context for button_validate: skip the "send SMS to customer" and
+     * "immediate transfer" popups, which would otherwise stop the validation.
+     */
+    private const VALIDATE_CONTEXT = ['skip_sms' => true, 'skip_immediate' => true];
+
     private function validatePicking(int $pickingId): void
     {
         try {
-            $result = $this->odoo->executeKw('stock.picking', 'button_validate', [[$pickingId]]);
-            $this->recordCall('execute_kw', 'stock.picking', [
-                'method' => 'button_validate',
-                'args'   => [[$pickingId]],
-            ], $result);
+            $result = $this->callValidate($pickingId);
         } catch (\Throwable $e) {
             Log::warning("OdooDispatchService: button_validate failed for picking#{$pickingId}: " . $e->getMessage());
 
@@ -346,11 +348,7 @@ class OdooDispatchService
                     'args'   => [[$pickingId]],
                 ], $assign);
 
-                $result = $this->odoo->executeKw('stock.picking', 'button_validate', [[$pickingId]]);
-                $this->recordCall('execute_kw', 'stock.picking', [
-                    'method' => 'button_validate',
-                    'args'   => [[$pickingId]],
-                ], $result);
+                $result = $this->callValidate($pickingId);
             } catch (\Throwable $retry) {
                 $this->recordCall('execute_kw', 'stock.picking', [
                     'method' => 'button_validate',
@@ -362,6 +360,39 @@ class OdooDispatchService
                 );
             }
         }
+
+        $this->assertPickingDone($pickingId, $result);
+    }
+
+    private function callValidate(int $pickingId): mixed
+    {
+        $kwargs = ['context' => self::VALIDATE_CONTEXT];
+        $result = $this->odoo->executeKw('stock.picking', 'button_validate', [[$pickingId]], $kwargs);
+        $this->recordCall('execute_kw', 'stock.picking', [
+            'method' => 'button_validate',
+            'args'   => [[$pickingId]],
+            'kwargs' => $kwargs,
+        ], $result);
+
+        return $result;
+    }
+
+    /** button_validate can return a popup instead of validating; never report that as done. */
+    private function assertPickingDone(int $pickingId, mixed $result): void
+    {
+        $state = $this->odoo->read('stock.picking', [$pickingId], ['state'])[0]['state'] ?? null;
+
+        if ($state === 'done') {
+            return;
+        }
+
+        $popup = is_array($result) ? ($result['res_model'] ?? null) : null;
+
+        $this->fail(
+            "Odoo did not complete delivery #{$pickingId} (state \"{$state}\")"
+            . ($popup ? "; it asked for a confirmation (\"{$popup}\")" : '')
+            . '. Check and validate it in Odoo.'
+        );
     }
 
     /** @return list<array<string, mixed>> */

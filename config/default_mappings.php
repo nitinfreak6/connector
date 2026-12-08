@@ -14,8 +14,9 @@
 
 return [
 
-    // ShipBob API (also used by Jetpack).
-    'shipbob' => [
+    // 3PL accounts: the connector's standard 3PL format, the same for every
+    // provider (ShipBob, ...). Each provider translates it to its own API.
+    'threepl' => [
         'odoo' => [
             'product|erp_to_ecom' => [
                 ['template', 'name', 'name'],

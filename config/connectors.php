@@ -190,6 +190,22 @@ return [
             'color'        => 'blue',
             'credentials'  => [], // kept per account, see 3PL Accounts
             'fulfillment_provider' => true,
+            // Each 3PL account picks one provider. To add a 3PL, write a class
+            // implementing App\Services\Ecom\ThreePl\ThreePlProvider and list
+            // it here. api_hosts: API address per account environment; override
+            // in .env, e.g. to point sandbox at a local test server.
+            'default_provider' => env('THREEPL_DEFAULT_PROVIDER', 'shipbob'),
+            'providers'    => [
+                'shipbob' => [
+                    'label'       => 'ShipBob (also Jetpack)',
+                    'class'       => \App\Services\Ecom\ThreePl\Providers\ShipBobProvider::class,
+                    'api_version' => env('SHIPBOB_API_VERSION', '2026-07'),
+                    'api_hosts'   => [
+                        'sandbox'    => env('SHIPBOB_SANDBOX_URL', 'https://sandbox-api.shipbob.com'),
+                        'production' => env('SHIPBOB_PRODUCTION_URL', 'https://api.shipbob.com'),
+                    ],
+                ],
+            ],
             // Account screen: own form, list column title, save/test rules.
             'account'      => [
                 'form'       => 'dashboard.accounts.ecom.form-3pl',
@@ -197,7 +213,7 @@ return [
                 'handler'    => \App\Services\Ecom\ThreePl\ThreePlAccountHandler::class,
             ],
             // Starting field mappings, see config/default_mappings.php.
-            'default_mappings' => 'default_mappings.shipbob',
+            'default_mappings' => 'default_mappings.threepl',
             'jobs'         => [
                 'push_product'   => \App\Jobs\Ecom\PushProductToEcomJob::class,
                 'push_order'     => \App\Jobs\Ecom\PushOrderToEcomJob::class,

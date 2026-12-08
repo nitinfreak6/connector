@@ -10,6 +10,7 @@ class EcomAccount extends Model
     protected $fillable = [
         'name',
         'driver',
+        'provider',
         'shop',
         'access_token',
         'api_version',

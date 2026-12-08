@@ -13,25 +13,23 @@ use RuntimeException;
  */
 class ShipBobClient
 {
+    /** API version used when config gives none. */
     public const VERSION = '2026-07';
-
-    public const HOSTS = [
-        'sandbox'    => 'https://sandbox-api.shipbob.com',
-        'production' => 'https://api.shipbob.com',
-    ];
 
     /** @var list<array<string, mixed>> */
     private array $wireLog = [];
 
-    private readonly string $host;
+    private readonly string $version;
 
-    public function __construct(string $environment, private readonly string $token)
+    /** @param string $host API address of the account's environment, from config/connectors.php. */
+    public function __construct(private readonly string $host, private readonly string $token, string $version = '')
     {
-        if (!isset(self::HOSTS[$environment])) {
-            throw new RuntimeException("3PL account environment \"{$environment}\" is not valid. Choose sandbox or production.");
-        }
+        $this->version = $version !== '' ? $version : self::VERSION;
+    }
 
-        $this->host = self::HOSTS[$environment];
+    public function version(): string
+    {
+        return $this->version;
     }
 
     public function get(string $path, array $query = [], array $headers = []): array
@@ -93,14 +91,14 @@ class ShipBobClient
 
         $path  = (string) parse_url($next, PHP_URL_PATH);
         $query = (string) parse_url($next, PHP_URL_QUERY);
-        $path  = preg_replace('#^/?' . preg_quote(self::VERSION, '#') . '(?=/|$)#', '', $path);
+        $path  = preg_replace('#^/?' . preg_quote($this->version, '#') . '(?=/|$)#', '', $path);
 
         return '/' . ltrim((string) $path, '/') . ($query !== '' ? "?{$query}" : '');
     }
 
     private function send(string $method, string $path, array $query, ?array $body, array $headers): array
     {
-        $url = $this->host . '/' . self::VERSION . '/' . ltrim($path, '/');
+        $url = rtrim($this->host, '/') . '/' . $this->version . '/' . ltrim($path, '/');
         if ($query !== []) {
             $url .= (str_contains($url, '?') ? '&' : '?') . http_build_query($query);
         }

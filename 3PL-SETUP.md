@@ -1,4 +1,7 @@
-# 3PL (Jetpack / ShipBob) setup: Odoo <-> 3PL
+# 3PL setup: Odoo <-> 3PL
+
+Each 3PL account picks a provider (the 3PL's API). Built so far: ShipBob (also Jetpack).
+Several 3PL accounts can each use a different provider.
 
 ## What syncs
 
@@ -20,10 +23,23 @@
    go On Hold. For test stock, ask support@shipbob.com.
 3. Global Settings: e-commerce driver `3pl`; products and orders Odoo -> 3PL; inventory 3PL -> Odoo.
 4. Odoo Accounts: add the Odoo connection first.
-5. 3PL Accounts: add account (Sandbox, token, "Send orders from"), then save.
+5. 3PL Accounts: add account (provider, Sandbox, token, "Send orders from"), then save.
    This tests the connection and creates the default field mappings.
 6. Mappings -> Warehouse: map one Odoo stock location to "3PL warehouse".
 7. Test with one product and one order before using Production.
+
+## Testing without a 3PL account
+
+`tests/Fakes/fake-shipbob-server.php` answers the ShipBob calls the connector makes.
+
+1. Start it: `php -S localhost:8002 tests/Fakes/fake-shipbob-server.php`
+2. In `.env` set `SHIPBOB_SANDBOX_URL=http://localhost:8002`, then `php artisan config:clear`.
+3. Add a 3PL account with provider ShipBob, environment Sandbox and any token.
+4. Set stock or ship an order with its test controls (listed at the top of the file),
+   then run the inventory or dispatch sync.
+
+Remove `SHIPBOB_SANDBOX_URL` from `.env` before using a real sandbox token.
+The fake follows our reading of ShipBob's docs, so real-API behaviour still needs a real test.
 
 ## Limits
 
@@ -32,7 +48,7 @@
 - Product weight is not mapped (Odoo uses kg, units on the 3PL side are unconfirmed).
 - Shipping method is the fixed value `Standard`, type `DTC` (edit in Field Config).
 - A delivery with the same product on two lines is not validated automatically.
-- Tested only against simulated Odoo and 3PL responses.
+- Tested against a real test Odoo and the fake ShipBob server only, not ShipBob itself.
 - Confirm with Jetpack that they use the same API address and token as ShipBob.
 
 ## Where the 3PL rules live
@@ -88,3 +104,12 @@ delete it from the server. It is no longer used.
 
 Back up the live files first. If the live copy has changes that this local copy
 does not, merge instead of overwriting.
+
+## Adding another 3PL provider
+
+1. Write a class implementing `App\Services\Ecom\ThreePl\ThreePlProvider`
+   (see `Providers/ShipBobProvider.php`). It turns the connector's standard 3PL
+   format, described at the top of the interface, into that 3PL's API calls.
+2. List it in `config/connectors.php` under `ecom.3pl.providers` with a label,
+   the class, its API version and its API address per environment.
+3. Nothing else changes: field mappings, settings, accounts and the Odoo side are shared.

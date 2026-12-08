@@ -4,12 +4,19 @@
     : 'Add ' . $driverLabel . ' Account')
 
 @section('content')
+@php
+    $threePl     = app(\App\Services\Ecom\ThreePl\ThreePlProviders::class);
+    $providerNow = old('provider', $threePl->keyFor($account ?? null));
+    $envLabels   = ['sandbox' => 'Sandbox (testing)', 'production' => 'Production (real shipments)'];
+    $envsBy      = collect($threePl->options())->mapWithKeys(fn ($label, $key) => [$key => array_keys($threePl->environments($key))]);
+    $envNow      = old('shop', $account->shop ?? 'sandbox');
+@endphp
 <div class="mb-6">
     <a href="{{ route('dashboard.settings.ecom.accounts.index') }}" class="text-sm text-indigo-600 hover:underline">← {{ $driverLabel }} Accounts</a>
     <h1 class="text-2xl font-bold text-gray-800 mt-2">
         {{ isset($account) ? (($settingsReadOnly ?? false) ? 'View' : 'Edit') : 'Add' }} {{ $driverLabel }} Account
     </h1>
-    <p class="text-sm text-gray-500 mt-1">API token for the 3PL (Jetpack / ShipBob). {{ $erpDisplayName }} credentials stay in <a href="{{ route('dashboard.settings.erp.accounts.index') }}" class="text-indigo-600 hover:underline">{{ $erpDisplayName }} Accounts</a>.</p>
+    <p class="text-sm text-gray-500 mt-1">API token for the 3PL warehouse. {{ $erpDisplayName }} credentials stay in <a href="{{ route('dashboard.settings.erp.accounts.index') }}" class="text-indigo-600 hover:underline">{{ $erpDisplayName }} Accounts</a>.</p>
 </div>
 
 @if($settingsReadOnly ?? false)
@@ -47,10 +54,23 @@
     </div>
 
     <div>
+        <label class="block text-sm font-medium text-gray-700 mb-1">3PL provider <span class="text-red-500">*</span></label>
+        <select name="provider" id="threepl-provider" class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2">
+            @foreach($threePl->options() as $key => $label)
+            <option value="{{ $key }}" @selected($providerNow === $key)>{{ $label }}</option>
+            @endforeach
+        </select>
+        @if(isset($account))
+        <p class="text-xs text-gray-400 mt-1">Changing the provider needs that provider's API token.</p>
+        @endif
+    </div>
+
+    <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">Environment <span class="text-red-500">*</span></label>
-        <select name="shop" class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2">
-            <option value="sandbox" @selected(old('shop', $account->shop ?? 'sandbox') === 'sandbox')>Sandbox (testing)</option>
-            <option value="production" @selected(old('shop', $account->shop ?? 'sandbox') === 'production')>Production (real shipments)</option>
+        <select name="shop" id="threepl-env" class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2">
+            @foreach($envsBy[$providerNow] ?? [] as $env)
+            <option value="{{ $env }}" @selected($envNow === $env)>{{ $envLabels[$env] ?? ucfirst($env) }}</option>
+            @endforeach
         </select>
     </div>
 
@@ -59,7 +79,7 @@
         <input type="password" name="access_token" autocomplete="new-password"
                placeholder="{{ isset($account) ? 'Leave blank to keep current' : 'Paste the token' }}"
                class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 font-mono">
-        <p class="text-xs text-gray-400 mt-1">From the 3PL dashboard: Integrations → API Tokens → Generate New Token. Stored encrypted.</p>
+        <p class="text-xs text-gray-400 mt-1">Create it in the 3PL's own dashboard (for ShipBob: Integrations → API Tokens). Stored encrypted.</p>
     </div>
 
     <div>
@@ -90,4 +110,22 @@
         <a href="{{ route('dashboard.settings.ecom.accounts.index') }}" class="text-sm text-gray-500 hover:text-gray-700 px-4 py-2 border border-gray-300 rounded-lg">{{ ($settingsReadOnly ?? false) ? 'Back' : 'Cancel' }}</a>
     </div>
 </form>
+
+<script>
+(() => {
+    const envsBy = @json($envsBy);
+    const labels = @json($envLabels);
+    const provider = document.getElementById('threepl-provider');
+    const env = document.getElementById('threepl-env');
+
+    provider?.addEventListener('change', () => {
+        const current = env.value;
+        env.innerHTML = '';
+        (envsBy[provider.value] || []).forEach(key => {
+            const option = new Option(labels[key] || key, key, false, key === current);
+            env.add(option);
+        });
+    });
+})();
+</script>
 @endsection

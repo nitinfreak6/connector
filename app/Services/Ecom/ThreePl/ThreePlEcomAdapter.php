@@ -9,11 +9,12 @@ use App\Services\Ecom\EcomInterface;
 use App\Services\FieldMappingService;
 use App\Services\SettingsService;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 
 /**
- * 3PL warehouse (Jetpack / ShipBob API) in the e-commerce slot.
+ * 3PL warehouse in the e-commerce slot. The API calls go to the provider of
+ * the 3PL account (ShipBob, ...), see ThreePlProvider; checks shared by all
+ * providers stay here.
  *
  * ERP -> 3PL: products and sales orders.
  * 3PL -> ERP: stock levels and shipments with tracking.
@@ -26,11 +27,8 @@ class ThreePlEcomAdapter implements EcomInterface
     /** Stock is reported across all 3PL warehouses, so there is one location. */
     public const LOCATION_ID = '3PL';
 
-    /** Shipment states that never leave the warehouse. */
-    private const DEAD_SHIPMENTS = ['Cancelled', 'CleanSweeped'];
-
-    private ?ShipBobClient $client = null;
-    private ?string $clientKey = null;
+    private ?ThreePlProvider $provider = null;
+    private ?string $providerKey = null;
 
     /** The key this adapter is registered under in config/connectors.php. */
     public function driverName(): string
@@ -46,7 +44,7 @@ class ThreePlEcomAdapter implements EcomInterface
     /** @return list<array<string, mixed>> */
     public function takeWireLog(): array
     {
-        return $this->client?->takeWireLog() ?? [];
+        return $this->provider?->takeWireLog() ?? [];
     }
 
     // ── Products ──────────────────────────────────────────────────────────
@@ -55,52 +53,22 @@ class ThreePlEcomAdapter implements EcomInterface
     {
         $limit = (int) ($filters['limit'] ?? 0);
 
-        if ($limit > 0 && $limit <= 250) {
-            $items = $this->client()->get('/product', ['PageSize' => $limit])['items'] ?? [];
-        } else {
-            $items = $this->client()->items('/product', ['PageSize' => 250]);
-        }
-
-        return array_map(fn (array $p) => $this->normalizeProduct($p), $items);
+        return $this->provider()->listProducts($limit > 0 ? $limit : null);
     }
 
     public function getProduct(string|int $id): ?array
     {
-        $items = $this->client()->get('/product', ['ProductId' => $id])['items'] ?? [];
-
-        foreach ($items as $item) {
-            if ((string) ($item['id'] ?? '') === (string) $id) {
-                return $this->normalizeProduct($item);
-            }
-        }
-
-        return null;
+        return $this->provider()->getProduct((string) $id);
     }
 
     public function createProduct(array $payload): array
     {
-        return $this->client()->post('/product', $this->productBody($payload) + ['type_id' => 1]);
+        return $this->provider()->createProduct($this->productBody($payload));
     }
 
     public function updateProduct(string|int $id, array $payload): array
     {
-        $body     = $this->productBody($payload);
-        $existing = $this->getProduct($id);
-
-        if ($existing === null) {
-            throw new RuntimeException("3PL product #{$id} was not found.");
-        }
-
-        // The 3PL needs the variant id to update an existing variant.
-        $idsBySku = array_column($existing['variants'], 'id', 'sku');
-        foreach ($body['variants'] as &$variant) {
-            if (isset($idsBySku[$variant['sku']])) {
-                $variant['id'] = (int) $idsBySku[$variant['sku']];
-            }
-        }
-        unset($variant);
-
-        return $this->client()->patch('/product/' . rawurlencode((string) $id), $body);
+        return $this->provider()->updateProduct((string) $id, $this->productBody($payload));
     }
 
     public function deleteProduct(string|int $id): void
@@ -153,7 +121,7 @@ class ThreePlEcomAdapter implements EcomInterface
 
         // Avoid a duplicate when the SKU already exists in the 3PL.
         if ($productId === '') {
-            $productId = $this->findProductIdBySkus(array_column($body['variants'], 'sku'));
+            $productId = $this->provider()->findProductIdBySkus(array_column($body['variants'], 'sku'));
         }
 
         $result = $productId !== ''
@@ -173,35 +141,32 @@ class ThreePlEcomAdapter implements EcomInterface
 
     public function getOrders(array $filters = []): array
     {
-        return $this->client()->get('/order', array_filter([
-            'Page'  => $filters['page'] ?? 1,
-            'Limit' => $filters['limit'] ?? 50,
-        ]));
+        return $this->provider()->listOrders((int) ($filters['page'] ?? 1), (int) ($filters['limit'] ?? 50));
     }
 
     public function getOrder(string|int $id): array
     {
-        return $this->client()->get('/order/' . rawurlencode((string) $id));
+        return $this->provider()->getOrder((string) $id);
     }
 
     public function createOrder(array $orderData): array
     {
         $body = $this->orderBody($orderData);
 
-        // reference_id is unique in the 3PL: return the order if it is already there.
-        foreach ($this->client()->get('/order', ['ReferenceIds' => $body['reference_id']]) as $existing) {
-            if (($existing['reference_id'] ?? null) === $body['reference_id']) {
-                return array_merge($existing, ['id' => (string) $existing['id']]);
-            }
+        // Never send an order twice: return it if the 3PL already has it.
+        $existing = $this->provider()->findOrderByReference($body['reference_id']);
+
+        if ($existing !== null) {
+            return $existing;
         }
 
-        $result = $this->client()->post('/order', $body, $this->channelHeader());
+        $result = $this->provider()->createOrder($body);
 
         if (empty($result['id'])) {
             throw new RuntimeException('3PL did not return an order id.');
         }
 
-        return array_merge($result, ['id' => (string) $result['id']]);
+        return $result;
     }
 
     public function updateOrder(string|int $id, array $updates): array
@@ -214,15 +179,7 @@ class ThreePlEcomAdapter implements EcomInterface
 
     public function cancelOrder(string|int $id, ?string $reason = null): void
     {
-        $result = $this->client()->post(
-            '/order/' . rawurlencode((string) $id) . ':cancel',
-            null,
-            $this->channelHeader()
-        );
-
-        if (($result['status'] ?? '') !== 'Success') {
-            throw new RuntimeException("3PL could not fully cancel order #{$id}. Check it in the 3PL dashboard.");
-        }
+        $this->provider()->cancelOrder((string) $id);
     }
 
     // ── Inventory ─────────────────────────────────────────────────────────
@@ -238,10 +195,7 @@ class ThreePlEcomAdapter implements EcomInterface
             return [];
         }
 
-        $levels = $this->client()->items('/inventory-level', [
-            'InventoryIds' => implode(',', $inventoryItemIds),
-            'PageSize'     => 250,
-        ]);
+        $levels = $this->provider()->inventoryLevels(array_map('strval', $inventoryItemIds));
 
         return array_map(fn (array $level) => $level + [
             '_sync_entity_id' => (string) ($level['inventory_id'] ?? ''),
@@ -306,19 +260,9 @@ class ThreePlEcomAdapter implements EcomInterface
      */
     public function getFulfillmentsForOrder(string|int $orderId): array
     {
-        $order = $this->getOrder($orderId);
+        $shipments = $this->provider()->completedShipments((string) $orderId);
 
-        if (($order['status'] ?? '') !== 'Fulfilled') {
-            return [];
-        }
-
-        $shipments = $this->client()->get('/order/' . rawurlencode((string) $orderId) . '/shipment');
-        $shipments = array_values(array_filter(
-            $shipments,
-            fn (array $s) => !in_array($s['status'] ?? '', self::DEAD_SHIPMENTS, true)
-        ));
-
-        if ($shipments === [] || array_filter($shipments, fn (array $s) => ($s['status'] ?? '') !== 'Completed')) {
+        if (!$shipments) {
             return [];
         }
 
@@ -327,18 +271,17 @@ class ThreePlEcomAdapter implements EcomInterface
         $tracking = ['number' => [], 'company' => [], 'url' => []];
 
         foreach ($shipments as $shipment) {
-            $dates[] = $shipment['actual_fulfillment_date'] ?? $shipment['created_date'] ?? null;
+            $dates[] = $shipment['shipped_at'] ?? null;
 
-            $tracking['number'][]  = $shipment['tracking']['tracking_number'] ?? null;
-            $tracking['company'][] = $shipment['tracking']['carrier'] ?? null;
-            $tracking['url'][]     = $shipment['tracking']['tracking_url'] ?? null;
+            $tracking['number'][]  = $shipment['tracking_number'] ?? null;
+            $tracking['company'][] = $shipment['carrier'] ?? null;
+            $tracking['url'][]     = $shipment['tracking_url'] ?? null;
 
-            foreach ($shipment['products'] ?? [] as $product) {
-                $sku = (string) ($product['sku'] ?? $product['reference_id'] ?? '');
-                $qty = array_sum(array_column($product['inventory_items'] ?? [], 'quantity'));
+            foreach ($shipment['lines'] ?? [] as $line) {
+                $sku = (string) ($line['sku'] ?? '');
 
                 $lines[$sku] ??= ['sku' => $sku, 'quantity' => 0];
-                $lines[$sku]['quantity'] += $qty;
+                $lines[$sku]['quantity'] += (int) ($line['quantity'] ?? 0);
             }
         }
 
@@ -426,58 +369,24 @@ class ThreePlEcomAdapter implements EcomInterface
         return $account;
     }
 
-    private function client(): ShipBobClient
+    /** The API of the account's provider, rebuilt when the account changes. */
+    private function provider(): ThreePlProvider
     {
-        $account = $this->account();
-        $key     = $account->id . '|' . $account->shop . '|' . md5((string) $account->decryptedAccessToken());
+        $account   = $this->account();
+        $providers = app(ThreePlProviders::class);
+        $key       = implode('|', [
+            $account->id,
+            $providers->keyFor($account),
+            $account->shop,
+            md5((string) $account->decryptedAccessToken()),
+        ]);
 
-        if ($this->client === null || $this->clientKey !== $key) {
-            $this->client    = new ShipBobClient((string) $account->shop, (string) $account->decryptedAccessToken());
-            $this->clientKey = $key;
+        if ($this->provider === null || $this->providerKey !== $key) {
+            $this->provider    = $providers->for($account);
+            $this->providerKey = $key;
         }
 
-        return $this->client;
-    }
-
-    /** Orders must be sent with the id of a channel the token may write to. */
-    private function channelHeader(): array
-    {
-        $this->client();
-
-        $channelId = Cache::remember('threepl_channel_' . md5((string) $this->clientKey), 3600, function () {
-            foreach ($this->client()->get('/channel')['items'] ?? [] as $channel) {
-                if (in_array('orders_write', $channel['scopes'] ?? [], true)) {
-                    return (int) $channel['id'];
-                }
-            }
-
-            throw new RuntimeException('The 3PL token has no channel with permission to create orders.');
-        });
-
-        return ['shipbob_channel_id' => (string) $channelId];
-    }
-
-    private function normalizeProduct(array $product): array
-    {
-        $product['title']    = $product['name'] ?? '';
-        $product['variants'] = array_map(fn (array $v) => $v + [
-            'inventory_item_id' => $v['inventory']['inventory_id'] ?? null,
-        ], $product['variants'] ?? []);
-
-        return $product;
-    }
-
-    private function findProductIdBySkus(array $skus): string
-    {
-        foreach ($skus as $sku) {
-            foreach ($this->client()->get('/product', ['SKU' => $sku])['items'] ?? [] as $product) {
-                if (in_array($sku, array_column($product['variants'] ?? [], 'sku'), true)) {
-                    return (string) $product['id'];
-                }
-            }
-        }
-
-        return '';
+        return $this->provider;
     }
 
     /** Turn the field-config output into the 3PL product format. */

@@ -5,39 +5,36 @@ namespace App\Services\Ecom\ThreePl;
 use App\Models\EcomAccount;
 use App\Services\Ecom\EcomAccountHandler;
 
-/** 3PL account: shop holds the environment, access_token the API token. */
+/** 3PL account: provider = which 3PL, shop = environment, access_token = API token. */
 class ThreePlAccountHandler implements EcomAccountHandler
 {
+    public function __construct(private readonly ThreePlProviders $providers) {}
+
     public function rules(?EcomAccount $existing): array
     {
+        $provider = (string) request()->input('provider', $this->providers->keyFor($existing));
+        $envs     = array_keys(isset($this->providers->options()[$provider]) ? $this->providers->environments($provider) : []);
+
         return [
             'name'         => 'required|string|max:120',
-            'shop'         => 'required|in:' . implode(',', array_keys(ShipBobClient::HOSTS)),
-            'access_token' => ($existing ? 'nullable' : 'required') . '|string|max:4000',
+            'provider'     => 'required|in:' . implode(',', array_keys($this->providers->options())),
+            'shop'         => 'required|in:' . implode(',', $envs),
+            'access_token' => ($existing && $this->providers->keyFor($existing) === $provider ? 'nullable' : 'required') . '|string|max:4000',
             'sync_from'    => 'required|date',
         ];
     }
 
     public function attributes(array $data): array
     {
-        return ['api_version' => ShipBobClient::VERSION];
+        return ['api_version' => $this->providers->apiVersion((string) $data['provider'])];
     }
 
     public function test(EcomAccount $account): array
     {
         try {
-            $channels = (new ShipBobClient((string) $account->shop, (string) $account->decryptedAccessToken()))
-                ->get('/channel')['items'] ?? [];
+            return $this->providers->for($account)->testConnection();
         } catch (\Throwable $e) {
             return ['ok' => false, 'message' => 'Connection test failed: ' . $e->getMessage()];
         }
-
-        $canOrder = collect($channels)->contains(
-            fn ($c) => in_array('orders_write', $c['scopes'] ?? [], true)
-        );
-
-        return $canOrder
-            ? ['ok' => true, 'message' => 'Connection to the 3PL works.']
-            : ['ok' => false, 'message' => 'The token connects but has no permission to create orders.'];
     }
 }
