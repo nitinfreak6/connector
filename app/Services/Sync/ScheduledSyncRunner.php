@@ -166,10 +166,16 @@ class ScheduledSyncRunner
         }
 
         $steps = [];
+        $pair  = $this->currentPair();
 
         if ($mode === 'erp_to_ecom' || $mode === 'bidirectional') {
             $steps[] = $this->invoke(OrdersController::class, 'fetch');
             $steps[] = $this->invoke(OrdersController::class, 'postSales', ['direction' => 'erp_to_ecom']);
+
+            if ($this->settings->isFulfillmentProvider()) {
+                $this->restorePair($pair);
+                $steps[] = app(ThreePlOrderCancellation::class)->run();
+            }
         }
 
         if ($mode === 'ecom_to_erp' || $mode === 'bidirectional') {
@@ -192,6 +198,7 @@ class ScheduledSyncRunner
         }
 
         $steps = [];
+        $pair  = $this->currentPair();
 
         if ($this->settings->allowsDispatchErpToEcom()) {
             $steps[] = $this->invoke(OrdersController::class, 'fetchDispatch', ['direction' => 'erp_to_ecom']);
@@ -203,11 +210,37 @@ class ScheduledSyncRunner
             $steps[] = $this->invoke(OrdersController::class, 'postDispatch', ['direction' => 'ecom_to_erp']);
         }
 
+        if ($steps !== [] && $this->settings->isFulfillmentProvider()) {
+            $this->restorePair($pair);
+            $steps[] = app(ThreePlStatusSync::class)->run();
+        }
+
         if ($steps === []) {
             return $this->skipped('Dispatch sync mode is disabled.');
         }
 
         return $this->summarize('Dispatch', $steps);
+    }
+
+    /** @return array{0: ?\App\Models\EcomAccount, 1: ?\App\Models\ErpAccount} */
+    private function currentPair(): array
+    {
+        $context = app(\App\Services\ConnectorAccountContext::class);
+
+        return [$context->ecomAccount(), $context->erpAccount()];
+    }
+
+    /**
+     * The dashboard actions run above may change the selected accounts; put the
+     * pair this stage started with back before the next step.
+     *
+     * @param  array{0: ?\App\Models\EcomAccount, 1: ?\App\Models\ErpAccount}  $pair
+     */
+    private function restorePair(array $pair): void
+    {
+        $context = app(\App\Services\ConnectorAccountContext::class);
+        $context->setEcomAccount($pair[0]);
+        $context->setErpAccount($pair[1]);
     }
 
     /**

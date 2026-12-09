@@ -171,15 +171,21 @@ class ThreePlEcomAdapter implements EcomInterface
 
     public function updateOrder(string|int $id, array $updates): array
     {
-        throw new RuntimeException(
-            "Order was already sent to the 3PL (#{$id}) and cannot be edited from here. "
-            . 'Cancel or change it in the 3PL dashboard.'
+        throw new \App\Services\Ecom\OrderChangeNotSentException(
+            "Changed in the ERP after it was sent to the 3PL (#{$id}). The 3PL order was not changed; "
+            . 'change it in the 3PL dashboard if the change matters.'
         );
     }
 
     public function cancelOrder(string|int $id, ?string $reason = null): void
     {
         $this->provider()->cancelOrder((string) $id);
+    }
+
+    /** 'delivered', 'returned', 'cancelled' once the 3PL order is final, else null. */
+    public function orderOutcome(string|int $id): ?string
+    {
+        return $this->provider()->orderOutcome((string) $id);
     }
 
     // ── Inventory ─────────────────────────────────────────────────────────
@@ -314,13 +320,13 @@ class ThreePlEcomAdapter implements EcomInterface
             ],
             'sales_order' => [
                 'header' => ['reference_id', 'order_number', 'purchase_date', 'shipping_method', 'type',
-                    'gift_message', 'payment_method', 'recipient.name', 'recipient.email', 'recipient.phone_number',
+                    'gift_message', 'payment_method', 'total', 'shipping_charges', 'recipient.name', 'recipient.email', 'recipient.phone_number',
                     'recipient.address.address1', 'recipient.address.address2',
                     'recipient.address.company_name', 'recipient.address.city',
                     'recipient.address.state', 'recipient.address.zip_code',
                     'recipient.address.country', 'line_items'],
                 'line'   => ['line_items.reference_id', 'line_items.quantity', 'line_items.name',
-                    'line_items.sku', 'line_items.unit_price', 'line_items.hsn', 'line_items.tax_rate'],
+                    'line_items.sku', 'line_items.unit_price', 'line_items.hsn', 'line_items.tax_rate', 'line_items.discount'],
             ],
             'inventory' => [
                 'default' => ['sku', 'name', 'inventory_id', 'location_id', 'total_on_hand_quantity',
@@ -500,6 +506,7 @@ class ThreePlEcomAdapter implements EcomInterface
                 'unit_price'   => isset($line['unit_price']) ? (float) $line['unit_price'] : null,
                 'hsn'          => !empty($line['hsn']) ? trim((string) $line['hsn']) : null,
                 'tax_rate'     => isset($line['tax_rate']) && is_numeric($line['tax_rate']) ? (float) $line['tax_rate'] : null,
+                'discount'     => isset($line['discount']) && is_numeric($line['discount']) && (float) $line['discount'] > 0 ? round((float) $line['discount'], 2) : null,
             ], fn ($v) => $v !== null && $v !== '');
         }
 
@@ -515,6 +522,9 @@ class ThreePlEcomAdapter implements EcomInterface
             'purchase_date'   => $purchased,
             'gift_message'    => $data['gift_message'] ?? null,
             'payment_method'  => $this->paymentMethod($data['payment_method'] ?? null),
+            'total'           => isset($data['total']) && is_numeric($data['total']) ? round((float) $data['total'], 2) : null,
+            'shipping_charges' => isset($data['shipping_charges']) && is_numeric($data['shipping_charges']) && (float) $data['shipping_charges'] > 0
+                ? round((float) $data['shipping_charges'], 2) : null,
             'recipient'       => array_filter([
                 'name'         => (string) $recipient['name'],
                 'email'        => $email,
@@ -563,7 +573,7 @@ class ThreePlEcomAdapter implements EcomInterface
         $start = Carbon::parse($account->sync_from, 'UTC')->startOfDay();
 
         if ($date->lt($start)) {
-            throw new RuntimeException(
+            throw new \App\Services\Ecom\OrderSkippedException(
                 "Order {$referenceId} is dated {$date->toDateString()}, before the 3PL start date "
                 . "{$start->toDateString()}. It was not sent."
             );

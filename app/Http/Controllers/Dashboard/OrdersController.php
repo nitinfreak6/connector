@@ -1288,6 +1288,8 @@ class OrdersController extends Controller
             $orderSync = app(OrderSyncService::class);
             $pushed    = 0;
             $failed    = 0;
+            $skipped   = 0;
+            $changesNotSent = 0;
             $lastError = null;
             $erpDriver = $this->settings->erpDriver();
             $ctx       = app(\App\Services\ConnectorAccountContext::class);
@@ -1338,6 +1340,17 @@ class OrdersController extends Controller
                     SyncMapping::bindAccountPair($accountMapping->ecom_account_id, $accountMapping->erp_account_id);
                     $orderSync->syncErpOrderToEcom($order);
                     $pushed++;
+                } catch (\App\Services\Ecom\OrderChangeNotSentException $e) {
+                    // Done as far as possible: mark as sent so it is not reported every run.
+                    $accountMapping->update([
+                        'ecom_status'  => SyncEntityState::STATUS_SENT,
+                        'sync_message' => mb_substr($e->getMessage(), 0, 250),
+                    ]);
+                    $changesNotSent++;
+                } catch (\App\Services\Ecom\OrderSkippedException $e) {
+                    // Not an error: left as it is, tried again next run (e.g. after the start date is moved).
+                    $accountMapping->update(['sync_message' => mb_substr($e->getMessage(), 0, 250)]);
+                    $skipped++;
                 } catch (\Throwable $e) {
                     $lastError = $this->syncErrorMessage($e);
                     $this->markOrderPushFailed($accountMapping, $lastError);
@@ -1347,6 +1360,12 @@ class OrdersController extends Controller
             }
 
             $msg = "{$pushed} order(s) pushed to " . $this->settings->ecomDisplayName() . '.';
+            if ($skipped) {
+                $msg .= " {$skipped} skipped (older than the start date).";
+            }
+            if ($changesNotSent) {
+                $msg .= " {$changesNotSent} changed after sending; the change was not passed on (see Message column).";
+            }
             if ($failed) {
                 $msg .= " {$failed} failed — check Message column.";
                 if ($pushed === 0 && $lastError) {

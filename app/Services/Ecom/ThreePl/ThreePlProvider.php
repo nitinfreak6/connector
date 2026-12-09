@@ -14,9 +14,12 @@ namespace App\Services\Ecom\ThreePl;
  * Product read back: ['id', 'name', 'title', 'variants' => [['id', 'sku', 'name', 'inventory_item_id']]]
  * Order:     ['reference_id', 'order_number', 'type', 'shipping_method', 'purchase_date', 'gift_message',
  *             'payment_method' ('prepaid' or 'cod'),
+ *             'total' (what the customer pays in all: tax, discounts and shipping included; the COD amount),
+ *             'shipping_charges' (delivery charge incl. tax),
  *             'recipient' => ['name', 'email', 'phone_number', 'address' => ['address1', 'address2',
  *             'company_name', 'city', 'state', 'zip_code', 'country']],
- *             'products' => [['reference_id', 'sku', 'quantity', 'name', 'unit_price', 'hsn', 'tax_rate']]]
+ *             'products' => [['reference_id', 'sku', 'quantity', 'name', 'unit_price', 'hsn', 'tax_rate',
+ *             'discount' (amount off the line, before tax)]]]
  * Order read back: at least ['id', 'reference_id']
  * Stock row: ['inventory_id', 'sku', 'name', 'total_on_hand_quantity', 'total_fulfillable_quantity',
  *             'total_committed_quantity', 'total_sellable_quantity']
@@ -76,4 +79,11 @@ interface ThreePlProvider
 
     /** @return list<array<string, mixed>> API calls made since the last take, for the sync log */
     public function takeWireLog(): array;
+
+    /**
+     * Where a sent order ended up, when it is final: 'delivered', 'returned'
+     * (back to the sender) or 'cancelled'. Null while it is still on its way,
+     * or when this 3PL does not report it.
+     */
+    public function orderOutcome(string $id): ?string;
 }

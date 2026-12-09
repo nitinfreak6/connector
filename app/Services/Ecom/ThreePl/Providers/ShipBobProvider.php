@@ -188,6 +188,14 @@ class ShipBobProvider implements ThreePlProvider
         ], $shipments);
     }
 
+    public function orderOutcome(string $id): ?string
+    {
+        // Only cancellations are read from ShipBob's order status.
+        $status = strtolower(trim((string) ($this->getOrder($id)['status'] ?? '')));
+
+        return in_array($status, ['cancelled', 'canceled'], true) ? 'cancelled' : null;
+    }
+
     public function takeWireLog(): array
     {
         return $this->client->takeWireLog();
@@ -227,9 +235,9 @@ class ShipBobProvider implements ThreePlProvider
     /** ShipBob has no payment method or tax fields (India); drop what it would reject. */
     private function shipBobOrder(array $order): array
     {
-        unset($order['payment_method']);
+        unset($order['payment_method'], $order['total'], $order['shipping_charges']);
         $order['products'] = array_map(
-            fn (array $p) => array_diff_key($p, array_flip(['hsn', 'tax_rate'])),
+            fn (array $p) => array_diff_key($p, array_flip(['hsn', 'tax_rate', 'discount'])),
             $order['products'] ?? []
         );
 

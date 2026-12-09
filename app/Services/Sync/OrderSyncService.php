@@ -80,7 +80,9 @@ class OrderSyncService
             Log::info("OrderSyncService: synced ERP order #{$erpId} → ecommerce #{$ecomId}");
             return (string) $ecomId;
         } catch (\Throwable $e) {
-            Log::error("OrderSyncService: ERP→Ecom sync failed for #{$erpId}", [
+            // Deliberate skips (e.g. older than the start date) are not errors.
+            $level = $e instanceof \App\Services\Ecom\OrderSkippedException ? 'info' : 'error';
+            Log::$level("OrderSyncService: ERP→Ecom sync " . ($level === 'info' ? 'skipped' : 'failed') . " for #{$erpId}", [
                 'error' => $e->getMessage(),
             ]);
             throw $e;

@@ -188,10 +188,11 @@ class WareIqProvider implements ThreePlProvider
         $sameState = $origin !== '' && $origin === mb_strtolower(trim((string) ($address['state'] ?? '')));
 
         foreach ($order['products'] as $line) {
-            $price  = (float) ($line['unit_price'] ?? 0);
-            $amount = $price * (int) $line['quantity'];
-            $rate   = (float) ($line['tax_rate'] ?? 0) * 100; // 0.18 -> 18 (%)
-            $total += $amount * (1 + $rate / 100);
+            $price    = (float) ($line['unit_price'] ?? 0);
+            $amount   = $price * (int) $line['quantity'];
+            $discount = (float) ($line['discount'] ?? 0);
+            $rate     = (float) ($line['tax_rate'] ?? 0) * 100; // 0.18 -> 18 (%)
+            $total   += ($amount - $discount) * (1 + $rate / 100);
 
             $taxLines = [];
             if ($rate > 0) {
@@ -207,10 +208,15 @@ class WareIqProvider implements ThreePlProvider
                 'amount'    => (string) $amount,
                 'quantity'  => (int) $line['quantity'],
                 'hsn'       => $line['hsn'] ?? null,
+                'item_discount' => $discount > 0 ? (string) $discount : null,
                 'tax_lines' => $taxLines,
             ], fn ($v) => $v !== null && $v !== '' && $v !== []);
         }
-        $total = round($total, 2);
+        $shipping = (float) ($order['shipping_charges'] ?? 0);
+
+        // The ERP's own total (tax, discounts and delivery included) is what a COD parcel collects.
+        // WareIQ adds shipping_charges on top of total, so the delivery part is taken out of total.
+        $total = round(isset($order['total']) ? (float) $order['total'] - $shipping : $total, 2);
 
         $body = array_filter([
             'order_id'       => $order['reference_id'],
@@ -224,7 +230,8 @@ class WareIqProvider implements ThreePlProvider
             'customer_phone' => $recipient['phone_number'] ?? '',
             'customer_email' => $recipient['email'] ?? '',
             'order_date'     => Carbon::parse($order['purchase_date'])->format('Y-m-d H:i:s'),
-            'total'          => (string) $total,
+            'total'            => (string) $total,
+            'shipping_charges' => $shipping > 0 ? (string) $shipping : null,
             'payment_method' => $order['payment_method'] ?? 'prepaid',
             'warehouse'      => $order['warehouse'] ?? $this->pickupPrefix(),
             'products'       => $products,
@@ -264,6 +271,11 @@ class WareIqProvider implements ThreePlProvider
         $done   = array_map('strval', $result['data']['successful_unique_ids'] ?? []);
 
         if (!in_array($id, $done, true)) {
+            // Already cancelled (e.g. in the WareIQ dashboard): nothing left to do.
+            if (strtoupper((string) ($this->getOrder($id)['status'] ?? '')) === 'CANCELED') {
+                return;
+            }
+
             throw new RuntimeException("WareIQ could not cancel order #{$id}. It may already be shipped; check it in the WareIQ dashboard.");
         }
     }
@@ -309,6 +321,19 @@ class WareIqProvider implements ThreePlProvider
         }
 
         return $rows;
+    }
+
+    public function orderOutcome(string $id): ?string
+    {
+        $status = strtoupper(trim((string) ($this->getOrder($id)['status'] ?? '')));
+
+        return match (true) {
+            $status === ''                                                => null,
+            $status === 'DELIVERED'                                       => 'delivered',
+            str_starts_with($status, 'RTO'), str_contains($status, 'RETURN') => 'returned',
+            in_array($status, ['CANCELED', 'CANCELLED'], true)            => 'cancelled',
+            default                                                       => null,
+        };
     }
 
     public function completedShipments(string $orderId): ?array

@@ -35,6 +35,8 @@ return [
                 ['header', null, 'type', null, 'DTC', 'custom'],
                 // Cash on delivery when the payment term says so (connectors.ecom.3pl.cod_keywords).
                 ['header', 'payment_term_name', 'payment_method', null, 'optional'],
+                ['header', 'order_total', 'total', null, 'optional'],
+                ['header', 'shipping_charges', 'shipping_charges', null, 'optional'],
                 ['header', 'shipping_address.name', 'recipient.name'],
                 ['header', 'shipping_address.email', 'recipient.email'],
                 ['header', 'shipping_address.phone', 'recipient.phone_number'],
@@ -51,6 +53,7 @@ return [
                 ['line', 'price_unit', 'line_items.unit_price'],
                 ['line', 'hsn', 'line_items.hsn', null, 'optional'],
                 ['line', 'tax_rate', 'line_items.tax_rate', null, 'optional'],
+                ['line', 'discount_amount', 'line_items.discount', null, 'optional'],
             ],
             'inventory|ecom_to_erp' => [
                 ['default', 'product_id', 'sku', 'resolve_product_by_sku'],

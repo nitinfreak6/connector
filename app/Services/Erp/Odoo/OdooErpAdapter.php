@@ -286,6 +286,36 @@ class OdooErpAdapter implements ErpInterface
         return $orders[0] ?? null;
     }
 
+    /**
+     * Which of these ERP orders are cancelled.
+     *
+     * @param  list<int|string>  $orderIds
+     * @return list<string>
+     */
+    public function cancelledOrderIds(array $orderIds): array
+    {
+        $ids = array_values(array_filter(array_map('intval', $orderIds)));
+        if ($ids === []) {
+            return [];
+        }
+
+        $rows = app(\App\Services\Odoo\OdooService::class)
+            ->searchRead('sale.order', [['id', 'in', $ids], ['state', '=', 'cancel']], ['id']);
+
+        return array_map(fn ($r) => (string) $r['id'], $rows);
+    }
+
+    /** Leaves a note on the order that staff see in Odoo (chatter). */
+    public function postOrderNote(int|string $orderId, string $text): void
+    {
+        app(\App\Services\Odoo\OdooService::class)->executeKw(
+            'sale.order',
+            'message_post',
+            [[(int) $orderId]],
+            ['body' => e($text), 'message_type' => 'comment']
+        );
+    }
+
     public function getOrderLines(array $lineIds): array
     {
         return $this->orders->getOrderLines($lineIds);
@@ -1560,6 +1590,9 @@ class OdooErpAdapter implements ErpInterface
             ? (string) ($order['payment_term_id'][1] ?? '')
             : '';
 
+        // What the customer pays in total (discounts, tax and delivery included): the amount a COD parcel collects.
+        $order['order_total'] = is_numeric($order['amount_total'] ?? null) ? (float) $order['amount_total'] : null;
+
         if ($productIds === []) {
             return $order;
         }
@@ -1575,14 +1608,24 @@ class OdooErpAdapter implements ErpInterface
         )));
 
         $shippable = [];
+        $shipping  = 0.0;
         foreach ($lines as $line) {
             $productId = $normalizer->extractMany2OneId($line['product_id'] ?? null);
             $product   = $productId ? ($products[$productId] ?? null) : null;
+
+            // What the customer pays for delivery (incl. tax); the 3PL gets it as shipping charges.
+            if (!empty($line['is_delivery'])) {
+                $shipping += (float) ($line['price_total'] ?? 0);
+            }
 
             // Notes, sections and services (e.g. delivery charges) are not shipped.
             if ($product === null || ($product['type'] ?? '') === 'service') {
                 continue;
             }
+
+            // Discount as an amount (Odoo stores a percentage), before tax.
+            $line['discount_amount'] = round((float) ($line['price_unit'] ?? 0) * (float) ($line['product_uom_qty'] ?? 0)
+                * (float) ($line['discount'] ?? 0) / 100, 2);
 
             $line['product_sku'] = ($product['default_code'] ?? false) ?: '';
             $line['hsn']         = $hsnField !== '' ? (($product[$hsnField] ?? false) ?: '') : '';
@@ -1590,7 +1633,8 @@ class OdooErpAdapter implements ErpInterface
             $shippable[]         = $line;
         }
 
-        $order['order_line'] = $shippable;
+        $order['order_line']       = $shippable;
+        $order['shipping_charges'] = round($shipping, 2);
 
         return $order;
     }
