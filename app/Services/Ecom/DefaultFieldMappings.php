@@ -3,11 +3,14 @@
 namespace App\Services\Ecom;
 
 use App\Models\AccountPair;
+use App\Models\ChannelMapping;
 use App\Models\EcomAccount;
 use App\Models\EntityDefinition;
 use App\Models\ErpAccount;
 use App\Models\ProductFieldConfig;
+use App\Services\ConnectorAccountContext;
 use App\Services\ConnectorRegistry;
+use App\Services\Erp\ErpInterface;
 use App\Services\SettingsService;
 
 /**
@@ -46,6 +49,8 @@ class DefaultFieldMappings
         }
 
         $created = 0;
+
+        $this->installWarehouseMapping($account, $erp);
 
         foreach ($groups as $group => $rows) {
             [$entityType, $direction] = explode('|', $group);
@@ -86,6 +91,67 @@ class DefaultFieldMappings
         }
 
         return $created;
+    }
+
+    /**
+     * A 3PL reports stock for all its locations as one ("3PL"). Map that to the
+     * ERP's main stock location, so fetched stock can be written without a manual
+     * Mappings -> Warehouse step. Skipped when the driver has no such single
+     * location, when the account already has a warehouse mapping, or when the ERP
+     * has no default stock location.
+     */
+    public function installWarehouseMapping(EcomAccount $account, ErpAccount $erp): bool
+    {
+        $class = $this->registry->adapterClass((string) $account->driver);
+
+        if ($class === null || !method_exists($class, 'defaultLocationId')) {
+            return false;
+        }
+
+        $external = (string) app($class)->defaultLocationId();
+
+        $exists = ChannelMapping::where([
+            'type'            => ChannelMapping::TYPE_WAREHOUSE,
+            'ecom_account_id' => $account->id,
+        ])->exists();
+
+        if ($exists || $external === '') {
+            return false;
+        }
+
+        // The ERP's main stock location, read through the account pair's ERP connection.
+        // The current account selection is put back afterwards.
+        $context  = app(ConnectorAccountContext::class);
+        $previous = [$context->ecomAccount(), $context->erpAccount()];
+        $context->setPairIds($account->id, $erp->id);
+
+        try {
+            $erpAdapter = app(ErpInterface::class);
+            $locationId = method_exists($erpAdapter, 'mainStockLocationId') ? $erpAdapter->mainStockLocationId() : null;
+            $label      = $locationId === null ? null : (collect($erpAdapter->getMappingOptions(ChannelMapping::TYPE_WAREHOUSE))
+                ->firstWhere('id', (string) $locationId)['label'] ?? (string) $locationId);
+        } finally {
+            $context->setEcomAccount($previous[0]);
+            $context->setErpAccount($previous[1]);
+        }
+
+        if ($locationId === null) {
+            return false;
+        }
+
+        ChannelMapping::create([
+            'type'            => ChannelMapping::TYPE_WAREHOUSE,
+            'channel'         => ChannelMapping::CHANNEL_SHOPIFY,
+            'ecom_account_id' => $account->id,
+            'erp_account_id'  => $erp->id,
+            'odoo_id'         => (string) $locationId,
+            'odoo_label'      => $label,
+            'external_id'     => $external,
+            'external_label'  => config("connectors.ecom.{$account->driver}.label", $external) . ' warehouse',
+            'is_active'       => true,
+        ]);
+
+        return true;
     }
 
     /** @return array<string, list<array<int, ?string>>> */

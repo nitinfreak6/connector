@@ -82,7 +82,7 @@ class ShipBobProvider implements ThreePlProvider
 
     public function createProduct(array $product): array
     {
-        return $this->client->post('/product', $product + ['type_id' => 1]);
+        return $this->client->post('/product', $this->shipBobProduct($product) + ['type_id' => 1]);
     }
 
     public function updateProduct(string $id, array $product): array
@@ -92,6 +92,8 @@ class ShipBobProvider implements ThreePlProvider
         if ($existing === null) {
             throw new RuntimeException("3PL product #{$id} was not found.");
         }
+
+        $product = $this->shipBobProduct($product);
 
         // ShipBob needs the variant id to update an existing variant.
         $idsBySku = array_column($existing['variants'], 'id', 'sku');
@@ -130,7 +132,7 @@ class ShipBobProvider implements ThreePlProvider
 
     public function createOrder(array $order): array
     {
-        $result = $this->client->post('/order', $order, $this->channelHeader());
+        $result = $this->client->post('/order', $this->shipBobOrder($order), $this->channelHeader());
 
         if (empty($result['id'])) {
             throw new RuntimeException('3PL did not return an order id.');
@@ -209,6 +211,29 @@ class ShipBobProvider implements ThreePlProvider
         });
 
         return ['shipbob_channel_id' => (string) $channelId];
+    }
+
+    /** ShipBob has no HSN, price or tax fields (India); drop what it would reject. */
+    private function shipBobProduct(array $product): array
+    {
+        $product['variants'] = array_map(
+            fn (array $v) => array_diff_key($v, array_flip(['hsn', 'price', 'tax_rate'])),
+            $product['variants'] ?? []
+        );
+
+        return $product;
+    }
+
+    /** ShipBob has no payment method or tax fields (India); drop what it would reject. */
+    private function shipBobOrder(array $order): array
+    {
+        unset($order['payment_method']);
+        $order['products'] = array_map(
+            fn (array $p) => array_diff_key($p, array_flip(['hsn', 'tax_rate'])),
+            $order['products'] ?? []
+        );
+
+        return $order;
     }
 
     private function normalizeProduct(array $product): array

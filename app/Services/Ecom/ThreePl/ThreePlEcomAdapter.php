@@ -309,18 +309,18 @@ class ThreePlEcomAdapter implements EcomInterface
         $fields = [
             'product' => [
                 'template' => ['name'],
-                'variant'  => ['sku', 'name', 'barcode', 'gtin', 'upc', 'weight',
+                'variant'  => ['sku', 'name', 'barcode', 'gtin', 'upc', 'weight', 'hsn', 'price', 'tax_rate',
                     'dimension.length', 'dimension.width', 'dimension.height'],
             ],
             'sales_order' => [
                 'header' => ['reference_id', 'order_number', 'purchase_date', 'shipping_method', 'type',
-                    'gift_message', 'recipient.name', 'recipient.email', 'recipient.phone_number',
+                    'gift_message', 'payment_method', 'recipient.name', 'recipient.email', 'recipient.phone_number',
                     'recipient.address.address1', 'recipient.address.address2',
                     'recipient.address.company_name', 'recipient.address.city',
                     'recipient.address.state', 'recipient.address.zip_code',
                     'recipient.address.country', 'line_items'],
                 'line'   => ['line_items.reference_id', 'line_items.quantity', 'line_items.name',
-                    'line_items.sku', 'line_items.unit_price'],
+                    'line_items.sku', 'line_items.unit_price', 'line_items.hsn', 'line_items.tax_rate'],
             ],
             'inventory' => [
                 'default' => ['sku', 'name', 'inventory_id', 'location_id', 'total_on_hand_quantity',
@@ -415,6 +415,16 @@ class ThreePlEcomAdapter implements EcomInterface
             if (!empty($row['weight'])) {
                 $variant['weight'] = (float) $row['weight'];
             }
+            // India: HSN code, selling price and sales tax rate (0.18 = 18%).
+            if (!empty($row['hsn'])) {
+                $variant['hsn'] = trim((string) $row['hsn']);
+            }
+            if (isset($row['price']) && is_numeric($row['price'])) {
+                $variant['price'] = (float) $row['price'];
+            }
+            if (isset($row['tax_rate']) && is_numeric($row['tax_rate'])) {
+                $variant['tax_rate'] = (float) $row['tax_rate'];
+            }
             if (!empty($row['dimension']) && is_array($row['dimension'])) {
                 $variant['dimension'] = array_map('floatval', $row['dimension']);
             }
@@ -488,6 +498,8 @@ class ThreePlEcomAdapter implements EcomInterface
                 'quantity'     => $quantity,
                 'name'         => $line['name'] ?? null,
                 'unit_price'   => isset($line['unit_price']) ? (float) $line['unit_price'] : null,
+                'hsn'          => !empty($line['hsn']) ? trim((string) $line['hsn']) : null,
+                'tax_rate'     => isset($line['tax_rate']) && is_numeric($line['tax_rate']) ? (float) $line['tax_rate'] : null,
             ], fn ($v) => $v !== null && $v !== '');
         }
 
@@ -502,6 +514,7 @@ class ThreePlEcomAdapter implements EcomInterface
             'shipping_method' => (string) ($data['shipping_method'] ?? 'Standard'),
             'purchase_date'   => $purchased,
             'gift_message'    => $data['gift_message'] ?? null,
+            'payment_method'  => $this->paymentMethod($data['payment_method'] ?? null),
             'recipient'       => array_filter([
                 'name'         => (string) $recipient['name'],
                 'email'        => $email,
@@ -510,6 +523,25 @@ class ThreePlEcomAdapter implements EcomInterface
             ]),
             'products'        => $products,
         ]);
+    }
+
+    /**
+     * 'cod' when the payment term names cash on delivery (words from
+     * connectors.ecom.<driver>.cod_keywords), otherwise 'prepaid'.
+     */
+    private function paymentMethod(mixed $paymentTerm): string
+    {
+        $term     = mb_strtolower(trim((string) $paymentTerm));
+        $keywords = (array) config("connectors.ecom.{$this->driverName()}.cod_keywords", []);
+
+        foreach ($keywords as $keyword) {
+            $keyword = mb_strtolower(trim((string) $keyword));
+            if ($keyword !== '' && $term !== '' && preg_match('/(?<![[:alnum:]_])' . preg_quote($keyword, '/') . '(?![[:alnum:]_])/u', $term)) {
+                return 'cod';
+            }
+        }
+
+        return 'prepaid';
     }
 
     /** Guard against shipping old ERP orders again when a 3PL is first connected. */

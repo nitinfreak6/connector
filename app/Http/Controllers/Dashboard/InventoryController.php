@@ -89,6 +89,15 @@ class InventoryController extends Controller
                         ['fetched' => 0],
                         redirectRoute: 'dashboard.inventory'
                     ),
+                    'error:no_stock_reported' => $this->syncActionResponse(
+                        $request,
+                        'warning',
+                        $this->settings->ecomDisplayName()
+                            . ' has no stock for these products yet. Nothing was changed in '
+                            . $this->settings->erpDisplayName() . '.',
+                        ['fetched' => 0],
+                        redirectRoute: 'dashboard.inventory'
+                    ),
                     'error:no_tracked_inventory' => $this->syncActionResponse(
                         $request,
                         'error',

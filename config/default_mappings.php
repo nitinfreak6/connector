@@ -22,6 +22,10 @@ return [
                 ['template', 'name', 'name'],
                 ['variant', 'default_code', 'sku'],
                 ['variant', 'barcode', 'barcode', null, 'optional'],
+                // India: HSN code (India localisation), selling price and tax rate.
+                ['variant', 'l10n_in_hsn_code', 'hsn', null, 'optional'],
+                ['variant', 'lst_price', 'price', null, 'optional'],
+                ['variant', 'tax_rate', 'tax_rate', null, 'optional'],
             ],
             'sales_order|erp_to_ecom' => [
                 ['header', 'name', 'reference_id'],
@@ -29,6 +33,8 @@ return [
                 ['header', 'date_order', 'purchase_date'],
                 ['header', null, 'shipping_method', null, 'Standard', 'custom'],
                 ['header', null, 'type', null, 'DTC', 'custom'],
+                // Cash on delivery when the payment term says so (connectors.ecom.3pl.cod_keywords).
+                ['header', 'payment_term_name', 'payment_method', null, 'optional'],
                 ['header', 'shipping_address.name', 'recipient.name'],
                 ['header', 'shipping_address.email', 'recipient.email'],
                 ['header', 'shipping_address.phone', 'recipient.phone_number'],
@@ -43,6 +49,8 @@ return [
                 ['line', 'product_uom_qty', 'line_items.quantity'],
                 ['line', 'name', 'line_items.name'],
                 ['line', 'price_unit', 'line_items.unit_price'],
+                ['line', 'hsn', 'line_items.hsn', null, 'optional'],
+                ['line', 'tax_rate', 'line_items.tax_rate', null, 'optional'],
             ],
             'inventory|ecom_to_erp' => [
                 ['default', 'product_id', 'sku', 'resolve_product_by_sku'],

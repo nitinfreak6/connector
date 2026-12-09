@@ -108,10 +108,23 @@ class SettingsService
         return $this->get('app_name') ?: config('app.name', 'Connector');
     }
 
-    // FIX #1: erp_display_name default is generic 'ERP', not hardcoded 'Odoo'
+    /**
+     * Label for the ERP in screens and messages: the custom name from settings,
+     * or, when that is empty, the active ERP driver's own name.
+     */
     public function erpDisplayName(): string
     {
-        return $this->get('erp_display_name') ?: 'ERP';
+        return $this->get('erp_display_name')
+            ?: $this->driverLabel('erp', $this->erpDriver())
+            ?: 'ERP';
+    }
+
+    /** Name of a driver as listed in config/connectors.php. */
+    private function driverLabel(string $group, string $slug): ?string
+    {
+        $label = trim((string) config("connectors.{$group}.{$slug}.label", ''));
+
+        return $label !== '' ? $label : null;
     }
 
     /** Base URL for the active ERP adapter (wire logs, admin links). */
@@ -124,11 +137,15 @@ class SettingsService
         }
     }
 
-    // FIX #1: reads 'ecom_display_name' (correct key). Falls back to
-    // 'shopify_display_name' for existing installs that have not yet migrated.
+    /**
+     * Label for the e-commerce side: the custom name from settings, or, when
+     * that is empty, the active e-commerce driver's own name (Shopify, 3PL, ...).
+     * Falls back to the old 'shopify_display_name' for installs not yet migrated.
+     */
     public function ecomDisplayName(): string
     {
         return $this->get('ecom_display_name')
+            ?: $this->driverLabel('ecom', $this->ecomDriver())
             ?: $this->get('shopify_display_name')
             ?: 'Ecommerce';
     }

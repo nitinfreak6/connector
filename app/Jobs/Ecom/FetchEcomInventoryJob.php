@@ -68,11 +68,13 @@ class FetchEcomInventoryJob implements ShouldQueue
         $chunks           = array_chunk($inventoryItemIds, 100);
         $stored           = 0;
         $skipped          = 0;
+        $reported         = 0;
 
         $inventorySync = app(InventorySyncService::class);
 
         foreach ($chunks as $chunk) {
-            $levels = $ecom->getInventoryLevels($chunk, $locationId);
+            $levels    = $ecom->getInventoryLevels($chunk, $locationId);
+            $reported += count($levels);
 
             foreach ($levels as $level) {
                 $inventoryItemId = $inventorySync->resolveSyncEntityEcomId($level);
@@ -154,7 +156,10 @@ class FetchEcomInventoryJob implements ShouldQueue
             ->when($ecomAccountId, fn ($q) => $q->where('ecom_account_id', $ecomAccountId))
             ->count();
 
-        if ($stored === 0 && $rowCount === 0 && $inventoryItemIds !== []) {
+        if ($stored === 0 && $rowCount === 0 && $inventoryItemIds !== [] && $reported === 0) {
+            // The ecommerce side / 3PL answered but holds no stock for these products yet.
+            $notes = 'error:no_stock_reported';
+        } elseif ($stored === 0 && $rowCount === 0 && $inventoryItemIds !== []) {
             $notes = 'error:fetch_products_first';
         } else {
             $notes = $stored === 0 ? 'nothing_changed' : "fetched:{$stored}";

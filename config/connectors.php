@@ -45,6 +45,8 @@ return [
     'erp' => [
 
         'odoo' => [
+            // Odoo product field holding the HSN code (India localisation).
+            'hsn_field'    => env('ODOO_HSN_FIELD', 'l10n_in_hsn_code'),
             'adapter'      => \App\Services\Erp\Odoo\OdooErpAdapter::class,
             'label'        => 'Odoo',
             'icon'         => '🔗',
@@ -195,6 +197,9 @@ return [
             // it here. api_hosts: API address per account environment; override
             // in .env, e.g. to point sandbox at a local test server.
             'default_provider' => env('THREEPL_DEFAULT_PROVIDER', 'shipbob'),
+            // An order whose payment term contains one of these words is sent as
+            // cash on delivery; any other order is sent as prepaid.
+            'cod_keywords' => array_filter(array_map('trim', explode(',', (string) env('THREEPL_COD_KEYWORDS', 'cod,cash on delivery')))),
             'providers'    => [
                 'shipbob' => [
                     'label'       => 'ShipBob (also Jetpack)',
@@ -203,6 +208,20 @@ return [
                     'api_hosts'   => [
                         'sandbox'    => env('SHIPBOB_SANDBOX_URL', 'https://sandbox-api.shipbob.com'),
                         'production' => env('SHIPBOB_PRODUCTION_URL', 'https://api.shipbob.com'),
+                    ],
+                ],
+                // India. API key: WareIQ Settings -> API/Webhooks. No sandbox:
+                // WareIQ gives accounts one live environment only.
+                'wareiq' => [
+                    'label'       => 'WareIQ (India)',
+                    'class'       => \App\Services\Ecom\ThreePl\Providers\WareIqProvider::class,
+                    'api_version' => 'v2',
+                // State of the sender, so same-state sales are taxed as CGST + SGST instead of IGST.
+                'origin_state' => env('WAREIQ_ORIGIN_STATE', ''),
+                // Pickup point (its prefix) orders ship from; empty = the account's only active one.
+                'pickup_prefix' => env('WAREIQ_PICKUP_PREFIX', ''),
+                    'api_hosts'   => [
+                        'production' => env('WAREIQ_URL', 'https://track.wareiq.com'),
                     ],
                 ],
             ],

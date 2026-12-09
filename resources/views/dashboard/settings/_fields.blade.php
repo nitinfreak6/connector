@@ -2,7 +2,9 @@
 @foreach($settings->sortBy('sort_order') as $setting)
 @php
     $fieldType    = $setting->field_type ?? 'text';
-    $currentValue = $setting->getDecryptedValue() ?? $setting->default_value ?? '';
+    // Display names stay empty when not customised, so they follow the platform.
+    $followsPlatform = in_array($setting->key, ['ecom_display_name', 'erp_display_name'], true);
+    $currentValue    = $setting->getDecryptedValue() ?? ($followsPlatform ? '' : $setting->default_value) ?? '';
     $settingsSvc  = app(\App\Services\SettingsService::class);
 
     if ($setting->key === 'erp_driver') {
@@ -168,7 +170,11 @@
         <input type="text"
                name="{{ $setting->key }}"
                value="{{ $currentValue }}"
-               placeholder="{{ $setting->default_value }}"
+               placeholder="{{ match ($setting->key) {
+                   'ecom_display_name' => $settingsSvc->ecomDisplayName(),
+                   'erp_display_name'  => $settingsSvc->erpDisplayName(),
+                   default             => $setting->default_value,
+               } }}"
                class="settings-input"
                @if($setting->key === 'app_name') style="font-weight:600" @endif>
         @if($setting->key === 'app_name')
@@ -179,11 +185,13 @@
         @if($setting->key === 'erp_display_name')
             <p style="font-size:11px;color:#9ca3af;margin-top:4px">
                 Replaces the ERP label wherever it appears — field config columns, product pages, log messages.
+                Leave empty to use the ERP platform's own name automatically.
             </p>
         @endif
         @if($setting->key === 'ecom_display_name' || $setting->key === 'shopify_display_name')
             <p style="font-size:11px;color:#9ca3af;margin-top:4px">
                 Replaces the ecommerce label wherever it appears in the dashboard.
+                Leave empty to use the platform's own name automatically (Shopify, 3PL, ...).
             </p>
         @endif
         @endif

@@ -1,6 +1,6 @@
 # 3PL setup: Odoo <-> 3PL
 
-Each 3PL account picks a provider (the 3PL's API). Built so far: ShipBob (also Jetpack).
+Each 3PL account picks a provider (the 3PL's API). Built so far: ShipBob (also Jetpack) and WareIQ (India).
 Several 3PL accounts can each use a different provider.
 
 ## What syncs
@@ -113,3 +113,16 @@ does not, merge instead of overwriting.
 2. List it in `config/connectors.php` under `ecom.3pl.providers` with a label,
    the class, its API version and its API address per environment.
 3. Nothing else changes: field mappings, settings, accounts and the Odoo side are shared.
+
+## WareIQ (India)
+
+- Provider `wareiq`: pick it on the 3PL account; the only environment is Production (WareIQ has no sandbox).
+- API key: WareIQ dashboard -> Settings -> API/Webhooks -> Create API Key. Give it Inventory (read, write),
+  Orders (read, write) and Pickups (read). Enter it in the 3PL account screen, never in `.env` or chat.
+- Tested on a real WareIQ account: connection, creating products, creating and cancelling orders,
+  finding an order by its reference. Not tested: stock levels with real stock and shipments with tracking
+  (the test account has no warehouse or pickup point, so nothing can ship); those use WareIQ's documented format.
+- The WareIQ API has no product update: a changed product must be edited in the WareIQ dashboard.
+- Orders stay "NEW / Pickup point not assigned" until a pickup point or WareIQ warehouse is set in WareIQ.
+- A WareIQ product is one SKU, so every Odoo variant needs its own Internal Reference.
+- India fields (tested live): an order whose Odoo payment term contains "cod" or "cash on delivery" (words in `THREEPL_COD_KEYWORDS`) is sent as COD, the rest as prepaid. HSN comes from the Odoo product field in `ODOO_HSN_FIELD` (default `l10n_in_hsn_code`), the GST rate from the product/line sales taxes (percent taxes only). WareIQ gets IGST, or CGST + SGST when `WAREIQ_ORIGIN_STATE` matches the buyer's state. The COD amount is the tax-inclusive total. Other providers (ShipBob) ignore these fields. Existing 3PL accounts get the new mapping rows from a migration.

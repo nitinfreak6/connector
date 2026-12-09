@@ -9,12 +9,14 @@ namespace App\Services\Ecom\ThreePl;
  * Everything going in and out uses the connector's standard 3PL format, so
  * field mappings, settings and the ERP side are the same for every provider:
  *
- * Product:   ['name', 'variants' => [['sku', 'name', 'barcodes' => [['value']], 'gtin', 'upc', 'weight', 'dimension']]]
+ * Product:   ['name', 'variants' => [['sku', 'name', 'barcodes' => [['value']], 'gtin', 'upc', 'weight', 'dimension',
+ *             'hsn', 'price', 'tax_rate' (0.18 = 18%)]]]  (hsn, price, tax_rate only when known; ignore if unsupported)
  * Product read back: ['id', 'name', 'title', 'variants' => [['id', 'sku', 'name', 'inventory_item_id']]]
  * Order:     ['reference_id', 'order_number', 'type', 'shipping_method', 'purchase_date', 'gift_message',
+ *             'payment_method' ('prepaid' or 'cod'),
  *             'recipient' => ['name', 'email', 'phone_number', 'address' => ['address1', 'address2',
  *             'company_name', 'city', 'state', 'zip_code', 'country']],
- *             'products' => [['reference_id', 'sku', 'quantity', 'name', 'unit_price']]]
+ *             'products' => [['reference_id', 'sku', 'quantity', 'name', 'unit_price', 'hsn', 'tax_rate']]]
  * Order read back: at least ['id', 'reference_id']
  * Stock row: ['inventory_id', 'sku', 'name', 'total_on_hand_quantity', 'total_fulfillable_quantity',
  *             'total_committed_quantity', 'total_sellable_quantity']

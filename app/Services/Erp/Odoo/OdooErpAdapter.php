@@ -49,7 +49,69 @@ class OdooErpAdapter implements ErpInterface
 
     public function getVariantsForProducts(array $productIds): array
     {
-        return $this->products->getVariantsForTemplates($productIds);
+        $variants = $this->products->getVariantsForTemplates($productIds);
+
+        // A warehouse/3PL also needs the sales tax rate of each product.
+        if (!app(\App\Services\SettingsService::class)->isFulfillmentProvider()) {
+            return $variants;
+        }
+
+        $variants = array_values(array_filter($variants, 'is_array'));
+        $ids      = array_values(array_filter(array_column($variants, 'id'), 'is_int'));
+        if ($ids === []) {
+            return $variants;
+        }
+
+        // Tax links and the HSN code are not part of the bulk read; fetch them here.
+        $hsnField = (string) config('connectors.erp.odoo.hsn_field', '');
+        $extra    = array_column($this->readProductsForFulfillment($ids, $hsnField, ['taxes_id']), null, 'id');
+        $rates    = $this->percentTaxRates(array_merge([], ...array_map(
+            fn ($row) => array_values(array_filter((array) ($row['taxes_id'] ?? []), 'is_int')),
+            $extra
+        )));
+
+        foreach ($variants as &$variant) {
+            $row = $extra[$variant['id']] ?? [];
+            if ($hsnField !== '' && !empty($row[$hsnField])) {
+                $variant[$hsnField] = $row[$hsnField];
+            }
+            if (!empty($row['taxes_id'])) {
+                $variant['tax_rate'] = $this->sumTaxRate((array) $row['taxes_id'], $rates);
+            }
+        }
+        unset($variant);
+
+        return $variants;
+    }
+
+    /**
+     * Percentage of each sales tax, as a fraction (18% = 0.18). Taxes that are
+     * not a plain percentage (fixed amounts, groups) are left out.
+     *
+     * @param  list<int>  $taxIds
+     * @return array<int, float>
+     */
+    private function percentTaxRates(array $taxIds): array
+    {
+        $taxIds = array_values(array_unique($taxIds));
+        if ($taxIds === []) {
+            return [];
+        }
+
+        $rates = [];
+        foreach (app(\App\Services\Odoo\OdooService::class)->read('account.tax', $taxIds, ['amount', 'amount_type']) as $tax) {
+            if (($tax['amount_type'] ?? '') === 'percent') {
+                $rates[(int) $tax['id']] = (float) $tax['amount'] / 100;
+            }
+        }
+
+        return $rates;
+    }
+
+    /** @param  array<int, float>  $rates */
+    private function sumTaxRate(array $taxIds, array $rates): float
+    {
+        return round(array_sum(array_map(fn ($id) => $rates[(int) $id] ?? 0.0, $taxIds)), 4);
     }
 
     public function resolveTemplateIdForVariant(int|string $variantId): ?string
@@ -186,6 +248,19 @@ class OdooErpAdapter implements ErpInterface
     public function defaultInventoryFetchLocationId(): ?int
     {
         return $this->inventory->defaultInventoryFetchLocationId();
+    }
+
+    /**
+     * Stock location of the ERP's main warehouse (the first one), used to map a
+     * 3PL's stock automatically. Null when the ERP has no warehouse.
+     */
+    public function mainStockLocationId(): ?int
+    {
+        $rows = app(\App\Services\Odoo\OdooService::class)
+            ->searchRead('stock.warehouse', [], ['lot_stock_id'], ['limit' => 1, 'order' => 'id asc']);
+        $id   = app(\App\Services\Odoo\OdooFieldNormalizer::class)->extractMany2OneId($rows[0]['lot_stock_id'] ?? null);
+
+        return $id !== null && $id > 0 ? $id : null;
     }
 
     public function formatInventoryLocationForWrite(mixed $locationId): int|string
@@ -1480,11 +1555,24 @@ class OdooErpAdapter implements ErpInterface
             $lines
         ))));
 
+        // Payment term name, e.g. "Cash on Delivery": a 3PL uses it to tell COD from prepaid.
+        $order['payment_term_name'] = is_array($order['payment_term_id'] ?? null)
+            ? (string) ($order['payment_term_id'][1] ?? '')
+            : '';
+
         if ($productIds === []) {
             return $order;
         }
 
-        $products = array_column($odoo->read('product.product', $productIds, ['default_code', 'type']), null, 'id');
+        $hsnField = (string) config('connectors.erp.odoo.hsn_field', '');
+        $products = array_column($this->readProductsForFulfillment($productIds, $hsnField), null, 'id');
+        // Tax links (many2many) are not in the bulk line read; fetch them for the lines.
+        $lineIds  = array_values(array_filter(array_column($lines, 'id'), 'is_int'));
+        $lineTax  = $lineIds === [] ? [] : $this->lineTaxIds($lineIds);
+        $rates    = $this->percentTaxRates(array_merge([], ...array_map(
+            fn ($ids) => array_values(array_filter((array) $ids, 'is_int')),
+            $lineTax
+        )));
 
         $shippable = [];
         foreach ($lines as $line) {
@@ -1497,12 +1585,58 @@ class OdooErpAdapter implements ErpInterface
             }
 
             $line['product_sku'] = ($product['default_code'] ?? false) ?: '';
+            $line['hsn']         = $hsnField !== '' ? (($product[$hsnField] ?? false) ?: '') : '';
+            $line['tax_rate']    = $this->sumTaxRate((array) ($lineTax[$line['id'] ?? 0] ?? []), $rates);
             $shippable[]         = $line;
         }
 
         $order['order_line'] = $shippable;
 
         return $order;
+    }
+
+    /**
+     * Tax ids per order line. Newer Odoo names the field tax_ids, older tax_id.
+     *
+     * @param  list<int>  $lineIds
+     * @return array<int, list<int>>
+     */
+    private function lineTaxIds(array $lineIds): array
+    {
+        $odoo = app(\App\Services\Odoo\OdooService::class);
+
+        foreach (['tax_ids', 'tax_id'] as $field) {
+            try {
+                return array_column($odoo->read('sale.order.line', $lineIds, [$field]), $field, 'id');
+            } catch (\Throwable) {
+                // this Odoo version names the field differently
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Products with the SKU, type and (when Odoo has such a field) the HSN code.
+     * Without the India localisation the HSN field does not exist; then it is skipped.
+     *
+     * @param  list<int>  $productIds
+     * @return list<array<string, mixed>>
+     */
+    private function readProductsForFulfillment(array $productIds, string $hsnField, array $extraFields = []): array
+    {
+        $odoo   = app(\App\Services\Odoo\OdooService::class);
+        $fields = array_merge(['default_code', 'type'], $extraFields);
+
+        if ($hsnField !== '') {
+            try {
+                return $odoo->read('product.product', $productIds, [...$fields, $hsnField]);
+            } catch (\Throwable) {
+                // field not installed in this Odoo
+            }
+        }
+
+        return $odoo->read('product.product', $productIds, $fields);
     }
 
     public function normalizePicking(array $picking): array
