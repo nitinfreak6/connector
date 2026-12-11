@@ -2045,6 +2045,45 @@ namespace App\Services;
         }
 
         /**
+         * Listing NAME / EMAIL for a customer record that came from the store, read through
+         * the ecom→erp mappings (whichever store fields feed the ERP's name and email).
+         *
+         * @return array{0: ?string, 1: ?string} [name, email]
+         */
+        public function ecomCustomerListingNameAndEmail(
+            array $ecomCustomer,
+            ?string $ecomDriver = null,
+            ?string $erpDriver = null
+        ): array {
+            $settings   = app(SettingsService::class);
+            $ecomDriver = $ecomDriver ?? $settings->ecomDriver();
+            $erpDriver  = $erpDriver ?? $settings->erpDriver();
+            $columns    = ['name' => 'name', 'customer_name' => 'name', 'email' => 'email', 'email_id' => 'email'];
+            $values     = ['name' => [], 'email' => []];
+
+            foreach ($this->getMappings('customer', $ecomDriver, $erpDriver, 'default', 'ecom_to_erp') as $config) {
+                $column = $columns[trim((string) ($config->erp_field ?: $config->odoo_field))] ?? null;
+                if ($column === null || ($config->field_type ?? '') === 'custom') {
+                    continue;
+                }
+
+                $paths = [$config->ecom_field ?: $config->shopify_field];
+                if (($config->field_type ?? '') === 'combine') {
+                    $paths[] = $config->ecom_field_2;
+                }
+
+                foreach (array_filter(array_map(fn ($p) => trim((string) $p), $paths)) as $path) {
+                    $value = $this->readEcomFieldValue($ecomCustomer, $ecomCustomer, $path);
+                    if (is_scalar($value) && trim((string) $value) !== '') {
+                        $values[$column][] = trim((string) $value);
+                    }
+                }
+            }
+
+            return [implode(' ', $values['name']) ?: null, implode(' ', $values['email']) ?: null];
+        }
+
+        /**
          * Ensure required erp→ecom customer mappings (non-optional field configs) produced payload values.
          *
          * @param  array<string, mixed>  $payload
@@ -2328,7 +2367,8 @@ namespace App\Services;
                     return;
                 }
 
-                if ($this->ecomToErpStrictMappingEnabled() && !$this->ecomToErpMappingIsOptional($config)) {
+                if ($this->ecomToErpStrictMappingEnabled() && !$this->ecomToErpMappingIsOptional($config)
+                    && !$this->isPartialSource($rootEntity)) {
                     $this->throwEcomToErpMappingFailed($config, 'mapped value empty after read/transform');
                 }
 
@@ -3165,6 +3205,12 @@ namespace App\Services;
          * Strict ecom→erp validation (abort on invalid paths / empty required mappings).
          * Enable via connector_settings key ecom_to_erp_strict_mapping.
          */
+        /** A record pieced together from another one (a customer built from an order). */
+        private function isPartialSource(array $source): bool
+        {
+            return !empty($source['_partial_source']);
+        }
+
         private function ecomToErpStrictMappingEnabled(): bool
         {
             return filter_var(
@@ -3367,7 +3413,7 @@ namespace App\Services;
                 return;
             }
 
-            if ($this->mappingAllowsMissingSourcePath($config)) {
+            if ($this->isPartialSource($rootEntity) || $this->mappingAllowsMissingSourcePath($config)) {
                 return;
             }
 

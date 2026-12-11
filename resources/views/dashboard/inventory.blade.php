@@ -268,9 +268,12 @@ document.addEventListener('alpine:init', () => {
             this.runAction(loadingKey, url, body);
         },
 
-        pushSingleErp(ecomId, loadingKey, ecomAccountId = null) {
+        pushSingleErp(ecomId, loadingKey, ecomAccountId = null, erpAccountId = null) {
             const url = this.pushUrlTemplateErp.replace('{id}', encodeURIComponent(String(ecomId)));
-            const body = ecomAccountId ? { ecom_account_id: ecomAccountId } : {};
+            // A row already sent belongs to a store and an ERP account; both are needed to find it.
+            const body = {};
+            if (ecomAccountId) body.ecom_account_id = ecomAccountId;
+            if (erpAccountId) body.erp_account_id = erpAccountId;
             this.runAction(loadingKey, url, body);
         },
 

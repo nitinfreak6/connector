@@ -785,7 +785,8 @@ class SettingsService
     {
         $account = $this->resolveEcomAccount();
         if ($account) {
-            return $account->decryptedAccessToken() ?? '';
+            // Renews expiring app tokens when needed.
+            return app(\App\Services\Shopify\ShopifyTokenService::class)->tokenFor($account);
         }
 
         if ($this->hasEcomAccounts()) {

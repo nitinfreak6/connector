@@ -42,6 +42,7 @@ class ShopifyOrderService
             displayFinancialStatus
             displayFulfillmentStatus
             currencyCode
+            taxesIncluded
             currentTotalPriceSet {
                 shopMoney { amount currencyCode }
             }
@@ -66,6 +67,7 @@ class ShopifyOrderService
                 address2
                 city
                 province
+                provinceCode
                 zip
                 countryCodeV2
                 phone
@@ -77,6 +79,7 @@ class ShopifyOrderService
                 address2
                 city
                 province
+                provinceCode
                 zip
                 countryCodeV2
                 phone
@@ -108,6 +111,9 @@ class ShopifyOrderService
                         discountedUnitPriceSet {
                             shopMoney { amount currencyCode }
                         }
+                        discountAllocations {
+                            allocatedAmountSet { shopMoney { amount } }
+                        }
                         taxLines {
                             title
                             rate
@@ -125,6 +131,16 @@ class ShopifyOrderService
                         code
                         originalPriceSet {
                             shopMoney { amount currencyCode }
+                        }
+                        discountedPriceSet {
+                            shopMoney { amount currencyCode }
+                        }
+                        discountAllocations {
+                            allocatedAmountSet { shopMoney { amount } }
+                        }
+                        taxLines {
+                            title
+                            rate
                         }
                     }
                 }

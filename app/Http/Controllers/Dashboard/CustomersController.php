@@ -1126,11 +1126,32 @@ class CustomersController extends Controller
                 $ctx->setEcomAccount(EcomAccount::find($ecomId));
             }
 
-            return app(FieldMappingService::class)->erpCustomerListingNameAndEmail($meta);
+            $mapper = app(FieldMappingService::class);
+
+            // A row fetched from the store holds a store record, not an ERP contact.
+            if (!in_array($mapping?->last_sync_direction, ['ecom_to_erp', 'shopify_to_erp', 'shopify_to_odoo'], true)) {
+                return $mapper->erpCustomerListingNameAndEmail($meta);
+            }
+
+            [$name, $email] = $mapper->ecomCustomerListingNameAndEmail($meta, $mapping->ecom_driver ?: null);
+        } catch (\RuntimeException $e) {
+            // These are only list columns: a row without usable mappings must not break the page.
+            \Illuminate\Support\Facades\Log::debug('Customer list: name/email not resolved', [
+                'mapping_id' => $mapping?->id,
+                'error'      => $e->getMessage(),
+            ]);
+            [$name, $email] = [null, null];
         } finally {
             $ctx->setEcomAccount($savedEcom);
             $ctx->setErpAccount($savedErp);
         }
+
+        $own = trim((string) ($meta['firstName'] ?? $meta['first_name'] ?? '') . ' ' . (string) ($meta['lastName'] ?? $meta['last_name'] ?? ''));
+
+        return [
+            $name ?? ($own !== '' ? $own : null),
+            $email ?? (is_string($meta['email'] ?? null) && $meta['email'] !== '' ? $meta['email'] : null),
+        ];
     }
 
     public function destroy(Request $request, string $id)

@@ -127,7 +127,7 @@
                     @if(($syncMode === 'ecom_to_erp' || ($syncMode === 'bidirectional' && !$isErpToEcomView)) && $ecomId)
                     <div class="border-t border-gray-100 my-1"></div>
                     <button type="button"
-                            @click='pushSingleErp(@json((string) $ecomId), @json($pushKeyErp), @json($ecomAccountId))'
+                            @click='pushSingleErp(@json((string) $ecomId), @json($pushKeyErp), @json($ecomAccountId), @json($erpAccountId))'
                             :disabled='!!loading[@json($pushKeyErp)]'
                             class="w-full text-left px-4 py-2 text-xs text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-60 flex items-center gap-2 transition">
                         <svg x-show='!!loading[@json($pushKeyErp)]' x-cloak class="animate-spin h-3.5 w-3.5 shrink-0 text-indigo-600" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>

@@ -50,11 +50,15 @@
     </div>
 
     <div>
-        <label class="block text-sm font-medium text-gray-700 mb-1">Admin API access token @if(!isset($account))<span class="text-red-500">*</span>@endif</label>
+        <label class="block text-sm font-medium text-gray-700 mb-1">Admin API access token @if(!isset($account) && empty($credentialFields))<span class="text-red-500">*</span>@endif</label>
         <input type="password" name="access_token" autocomplete="new-password"
                placeholder="{{ isset($account) ? 'Leave blank to keep current' : 'shpat_...' }}"
                class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 font-mono">
     </div>
+
+    @if(!empty($credentialFields))
+        @include($credentialFields, ['account' => $account ?? null])
+    @endif
 
     <div class="grid grid-cols-2 gap-4">
         <div>

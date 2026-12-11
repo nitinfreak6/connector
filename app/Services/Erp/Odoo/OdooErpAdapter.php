@@ -18,6 +18,8 @@ use App\Services\Odoo\OdooProductService;
  */
 class OdooErpAdapter implements ErpInterface
 {
+    private ?OdooStoreCharges $storeCharges = null;
+
     public function __construct(
         private readonly OdooProductService   $products,
         private readonly OdooInventoryService $inventory,
@@ -354,12 +356,17 @@ class OdooErpAdapter implements ErpInterface
     public function createOrder(array $orderData, array $sourceOrder = []): int|string
     {
         $payload = $this->prepareSaleOrderPayload($orderData, $sourceOrder);
+        $orderId = $this->orders->createFromShopify($payload);
 
-        return $this->orders->createFromShopify($payload);
+        $this->storeCharges()->checkTotal((int) $orderId, $sourceOrder ?: $orderData);
+
+        return $orderId;
     }
 
     public function updateOrder(int|string $orderId, array $orderData, array $sourceOrder = []): bool
     {
+        // The id arrives as text from the sync mapping; Odoo cannot find a record by "9".
+        $orderId = (int) $orderId;
         $payload = $this->prepareSaleOrderPayload($orderData, $sourceOrder);
 
         $readonly = [
@@ -385,8 +392,18 @@ class OdooErpAdapter implements ErpInterface
             return true;
         }
 
-        return (bool) app(\App\Services\Odoo\OdooService::class)
+        $written = (bool) app(\App\Services\Odoo\OdooService::class)
             ->write('sale.order', [$orderId], $payload);
+
+        $this->storeCharges()->checkTotal($orderId, $sourceOrder ?: $orderData);
+
+        return $written;
+    }
+
+    /** One instance, so notes found while building the order reach the total check. */
+    private function storeCharges(): OdooStoreCharges
+    {
+        return $this->storeCharges ??= app(OdooStoreCharges::class);
     }
 
     private function resolveSaleOrderState(int $orderId): ?string
@@ -483,23 +500,6 @@ class OdooErpAdapter implements ErpInterface
             $this->setMany2OneIfExists($payload, 'team_id', 'crm.team', (int) $teamId);
         }
 
-        // Tax lines — resolve each Shopify tax title → Odoo account.tax ID
-        if (!empty($source['tax_lines']) && is_array($source['tax_lines'])) {
-            $taxIds = [];
-            foreach ($source['tax_lines'] as $taxLine) {
-                $taxTitle = $taxLine['title'] ?? '';
-                if ($taxTitle) {
-                    $taxId = $channelMappings->resolveReverse('tax', $ecomDriver, $taxTitle);
-                    if ($taxId) $taxIds[] = (int) $taxId;
-                }
-            }
-            // Only set if we resolved all taxes — don't override Odoo product taxes with partial list
-            // Instead store as note for reference
-            if (!empty($taxIds)) {
-                \Illuminate\Support\Facades\Log::debug("OdooErpAdapter: resolved tax IDs from Shopify tax_lines", ['tax_ids' => $taxIds]);
-            }
-        }
-
         // Source / origin reference from ecom order name
         if (empty($payload['client_order_ref']) && !empty($source['name'])) {
             $payload['client_order_ref'] = (string) $source['name'];
@@ -517,6 +517,8 @@ class OdooErpAdapter implements ErpInterface
             }
             $payload['partner_id'] = $partnerId;
         }
+
+        $payload = $this->applyDeliveryAddress($payload, $source);
 
         // ── Resolve product_id strings → Odoo integer IDs on each line ─────
         // UniversalSyncService writes the SKU string from line_items.sku into
@@ -573,16 +575,6 @@ class OdooErpAdapter implements ErpInterface
                 $fallbackLines[] = [0, 0, $lineData];
             }
 
-            // Append shipping as a separate line
-            if (!empty($source['shipping_lines'][0]['price'])) {
-                $shipping = $source['shipping_lines'][0];
-                $fallbackLines[] = [0, 0, [
-                    'name'            => 'Shipping: ' . ($shipping['title'] ?? 'Standard'),
-                    'product_uom_qty' => 1,
-                    'price_unit'      => (float) $shipping['price'],
-                ]];
-            }
-
             if (!empty($fallbackLines)) {
                 $payload['order_line'] = $fallbackLines;
                 \Illuminate\Support\Facades\Log::info(
@@ -601,7 +593,7 @@ class OdooErpAdapter implements ErpInterface
 
         $this->ensureSaleOrderPricelist($payload, $source);
 
-        return $payload;
+        return $this->storeCharges()->apply($payload, $source);
     }
 
     /**
@@ -643,15 +635,23 @@ class OdooErpAdapter implements ErpInterface
         $normalizer     = app(\App\Services\Odoo\OdooFieldNormalizer::class);
         $existingLines  = $this->orders->getOrderLines($ids);
         $poolByProduct  = [];
+        $poolByName     = [];
+        $existingTaxes  = $this->lineTaxIds($ids);
 
         foreach ($existingLines as $line) {
             $lineId    = (int) ($line['id'] ?? 0);
             $productId = $normalizer->extractMany2OneId($line['product_id'] ?? null);
-            if ($lineId <= 0 || !$productId) {
+            if ($lineId <= 0) {
                 continue;
             }
 
-            $poolByProduct[$productId][] = ['id' => $lineId, 'line' => $line];
+            $line['tax_ids'] = $existingTaxes[$lineId] ?? [];
+
+            if ($productId) {
+                $poolByProduct[$productId][] = ['id' => $lineId, 'line' => $line];
+            } else {
+                $poolByName[trim(strip_tags((string) ($line['name'] ?? '')))][] = ['id' => $lineId, 'line' => $line];
+            }
         }
 
         $reconciled = [];
@@ -671,6 +671,17 @@ class OdooErpAdapter implements ErpInterface
 
             if ($productId && !empty($poolByProduct[$productId])) {
                 $match = array_shift($poolByProduct[$productId]);
+                if ($this->saleOrderLineDataChanged($match['line'], $lineData)) {
+                    $reconciled[] = [1, $match['id'], $lineData];
+                }
+
+                continue;
+            }
+
+            $name = trim(strip_tags((string) ($lineData['name'] ?? '')));
+
+            if (!$productId && !empty($poolByName[$name])) {
+                $match = array_shift($poolByName[$name]);
                 if ($this->saleOrderLineDataChanged($match['line'], $lineData)) {
                     $reconciled[] = [1, $match['id'], $lineData];
                 }
@@ -707,6 +718,22 @@ class OdooErpAdapter implements ErpInterface
 
         if (abs((float) ($existing['price_unit'] ?? 0) - (float) ($incoming['price_unit'] ?? 0)) > 0.0001) {
             return true;
+        }
+
+        if (isset($incoming['discount'])
+            && abs((float) ($existing['discount'] ?? 0) - (float) $incoming['discount']) > 0.0001) {
+            return true;
+        }
+
+        $taxCommand = $incoming['tax_ids'] ?? $incoming['tax_id'] ?? null;
+        if (isset($taxCommand[0][2])) {
+            $new = array_map('intval', $taxCommand[0][2]);
+            $old = array_map('intval', (array) ($existing['tax_ids'] ?? []));
+            sort($new);
+            sort($old);
+            if ($new !== $old) {
+                return true;
+            }
         }
 
         $existingName = trim(strip_tags((string) ($existing['name'] ?? '')));
@@ -2018,31 +2045,123 @@ class OdooErpAdapter implements ErpInterface
             }
         }
 
-        // Build name from order data
-        $name = '';
-        if (!empty($orderData['billing_address'])) {
-            $b    = $orderData['billing_address'];
-            $name = trim(($b['first_name'] ?? '') . ' ' . ($b['last_name'] ?? ''));
-        }
-        if (empty($name) && !empty($orderData['customer'])) {
-            $c    = $orderData['customer'];
-            $name = trim(($c['first_name'] ?? '') . ' ' . ($c['last_name'] ?? ''));
-        }
-        if (empty($name)) {
-            $name = $email ?: 'Customer';
-        }
+        $billing  = \App\Support\OrderAddress::fromOrder($orderData, 'billing');
+        $address  = $billing ?: \App\Support\OrderAddress::fromOrder($orderData, 'shipping');
+        $customer = is_array($orderData['customer'] ?? null) ? $orderData['customer'] : [];
 
-        $partnerData = ['name' => $name, 'customer_rank' => 1];
+        $name = trim(
+            ($customer['firstName'] ?? $customer['first_name'] ?? '') . ' '
+            . ($customer['lastName'] ?? $customer['last_name'] ?? '')
+        );
+        $name = $name ?: ($address['name'] ?? '') ?: ($email ?: 'Customer');
+
+        $partnerData = ['name' => $name, 'customer_rank' => 1] + $this->partnerAddressValues($address);
 
         if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
             $partnerData['email'] = $email;
         }
 
-        if (!empty($orderData['billing_address']['phone'])) {
-            $partnerData['phone'] = $orderData['billing_address']['phone'];
+        $phone = $customer['phone'] ?? $address['phone'] ?? $orderData['phone'] ?? null;
+        if (!empty($phone)) {
+            $partnerData['phone'] = (string) $phone;
         }
 
         return (int) $odoo->create('res.partner', $partnerData);
+    }
+
+    /**
+     * @param  array<string, string>  $address  from OrderAddress::fromOrder()
+     * @return array<string, mixed>  res.partner address values
+     */
+    private function partnerAddressValues(array $address): array
+    {
+        $countryId = $this->resolveCountryReference($address['countryCode'] ?? null);
+        $state     = $address['provinceCode'] ?? $address['province'] ?? null;
+
+        return array_filter([
+            'street'     => $address['address1'] ?? null,
+            'street2'    => $address['address2'] ?? null,
+            'city'       => $address['city'] ?? null,
+            'zip'        => $address['zip'] ?? null,
+            'country_id' => $countryId,
+            'state_id'   => $countryId ? $this->resolveStateReference($state, $countryId) : null,
+        ]);
+    }
+
+    /**
+     * Point the sale order at the order's delivery address. The customer record is
+     * left as it is: a different address becomes (or reuses) a delivery contact under it.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $source  ecommerce order
+     * @return array<string, mixed>
+     */
+    private function applyDeliveryAddress(array $payload, array $source): array
+    {
+        // An explicitly mapped delivery address wins.
+        if (!empty($payload['partner_shipping_id']) || !is_int($payload['partner_id'] ?? null)) {
+            return $payload;
+        }
+
+        $address = \App\Support\OrderAddress::fromOrder($source, 'shipping');
+        if ($address === []) {
+            return $payload;
+        }
+
+        $odoo      = app(\App\Services\Odoo\OdooService::class);
+        $partnerId = $payload['partner_id'];
+        $fields    = ['name', 'street', 'street2', 'city', 'zip'];
+        $partner   = $odoo->searchRead('res.partner', [['id', '=', $partnerId]], $fields, ['limit' => 1])[0] ?? null;
+
+        if ($partner === null) {
+            return $payload;
+        }
+
+        $name = $address['name'] ?? '' ?: (string) ($partner['name'] ?: 'Delivery');
+        $key  = static fn (array $values): string => implode('|', array_map(
+            static fn ($v) => mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', (string) ($v ?: '')))),
+            $values
+        ));
+        $wanted = $key([
+            $name,
+            $address['address1'] ?? '',
+            $address['address2'] ?? '',
+            $address['city'] ?? '',
+            $address['zip'] ?? '',
+        ]);
+        $keyOf = static fn (array $row): string => $key(array_map(fn ($f) => $row[$f] ?? '', $fields));
+
+        // Same person at the same place. Say so explicitly: left empty, Odoo would pick any
+        // delivery contact the customer already has from an earlier order.
+        if ($keyOf($partner) === $wanted) {
+            $payload['partner_shipping_id'] = $partnerId;
+
+            return $payload;
+        }
+
+        $children = $odoo->searchRead(
+            'res.partner',
+            [['parent_id', '=', $partnerId], ['type', '=', 'delivery']],
+            array_merge(['id'], $fields),
+            ['limit' => 100]
+        );
+        foreach ($children as $child) {
+            if ($keyOf($child) === $wanted) {
+                $payload['partner_shipping_id'] = (int) $child['id'];
+
+                return $payload;
+            }
+        }
+
+        $values = ['name' => $name, 'parent_id' => $partnerId, 'type' => 'delivery']
+            + $this->partnerAddressValues($address);
+        if (!empty($address['phone'])) {
+            $values['phone'] = $address['phone'];
+        }
+
+        $payload['partner_shipping_id'] = (int) $odoo->create('res.partner', $values);
+
+        return $payload;
     }
 	
 	/**

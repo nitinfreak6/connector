@@ -2541,6 +2541,13 @@ class UniversalSyncService
 		try {
 			$erpId = $customerSync->syncCustomerToErp($customerPayload);
 
+			// Keep what the order told us, so the customer list can name the row.
+			// A fetched record, which is fuller, is never overwritten.
+			$row = $this->customerMappingForEcomId($customerEcomId, $this->ecom->driverName());
+			if ($row && !$row->hasPayload()) {
+				$row->storePayload($customerPayload);
+			}
+
 			return $erpId
 				? $this->normalizePartnerReference($erpId)
 				: null;
@@ -2997,20 +3004,22 @@ class UniversalSyncService
 			return null;
 		}
 
-		$billing = is_array($ecomOrder['billing_address'] ?? null)
-			? $ecomOrder['billing_address']
-			: [];
-		$shipping = is_array($ecomOrder['shipping_address'] ?? null)
-			? $ecomOrder['shipping_address']
-			: [];
+		$billing  = \App\Support\OrderAddress::fromOrder($ecomOrder, 'billing');
+		$shipping = \App\Support\OrderAddress::fromOrder($ecomOrder, 'shipping');
+		$address  = $billing ?: $shipping;
 
 		return array_filter([
 			'id'        => $ecomId !== '' ? $ecomId : null,
 			'email'     => $email !== '' ? $email : null,
-			'firstName' => $customer['firstName'] ?? $customer['first_name'] ?? $billing['firstName'] ?? $billing['first_name'] ?? $shipping['firstName'] ?? $shipping['first_name'] ?? null,
-			'lastName'  => $customer['lastName'] ?? $customer['last_name'] ?? $billing['lastName'] ?? $billing['last_name'] ?? $shipping['lastName'] ?? $shipping['last_name'] ?? null,
+			'firstName' => $customer['firstName'] ?? $customer['first_name'] ?? $billing['firstName'] ?? $shipping['firstName'] ?? null,
+			'lastName'  => $customer['lastName'] ?? $customer['last_name'] ?? $billing['lastName'] ?? $shipping['lastName'] ?? null,
 			'phone'     => $customer['phone'] ?? $billing['phone'] ?? $shipping['phone'] ?? $ecomOrder['phone'] ?? null,
 			'note'      => $customer['note'] ?? null,
+			// Same shape as a fetched customer, so the same field mappings fill the address.
+			'addresses'      => $address !== [] ? [$address] : null,
+			'defaultAddress' => $address !== [] ? $address : null,
+			// An order only carries part of a customer: mappings with no value are skipped, not fatal.
+			'_partial_source' => true,
 		], fn ($v) => $v !== null && $v !== '');
 	}
 

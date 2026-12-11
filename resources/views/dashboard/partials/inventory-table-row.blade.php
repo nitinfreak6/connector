@@ -154,7 +154,7 @@
                     @if(!$isErpToEcom && $ecomId && \App\Services\Sync\SyncEntityState::needsPush($mapping))
                     <div class="border-t border-gray-100 my-1"></div>
                     <button type="button"
-                            @click='pushSingleErp(@json((string) $ecomId), @json($pushKeyErp), @json($ecomAccountId))'
+                            @click='pushSingleErp(@json((string) $ecomId), @json($pushKeyErp), @json($ecomAccountId), @json($erpAccountId))'
                             :disabled='!!loading[@json($pushKeyErp)]'
                             class="w-full text-left px-4 py-2 text-xs text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-60 flex items-center gap-2 transition">
                         <span x-text='loading[@json($pushKeyErp)] ? "Pushing…" : {{ json_encode('Push to ' . $erpDisplayName) }}'></span>

@@ -163,6 +163,11 @@ return [
             'icon'         => '🛍️',
             'color'        => 'green',
             'credentials'  => [],
+            // Account screen: save/test rules and the app credential fields.
+            'account'      => [
+                'handler'           => \App\Services\Shopify\ShopifyAccountHandler::class,
+                'credential_fields' => 'dashboard.accounts.ecom._shopify-client-credentials',
+            ],
             'jobs'         => [
                 'push_product'   => \App\Jobs\Ecom\PushProductToEcomJob::class,
                 'push_order'     => \App\Jobs\Ecom\PushOrderToEcomJob::class,

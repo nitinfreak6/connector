@@ -219,6 +219,14 @@ class OdooService
         return 'Odoo authentication fault: ' . $faultString;
     }
 
+    /** Company of the connected Odoo user (new records belong to it). */
+    public function userCompanyId(): ?int
+    {
+        $company = $this->read('res.users', [$this->getUid()], ['company_id'])[0]['company_id'] ?? null;
+
+        return is_array($company) ? (int) $company[0] : null;
+    }
+
     private function getUid(): int
     {
         $this->refreshCredentials();

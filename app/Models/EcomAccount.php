@@ -13,6 +13,9 @@ class EcomAccount extends Model
         'provider',
         'shop',
         'access_token',
+        'client_id',
+        'client_secret',
+        'token_expires_at',
         'api_version',
         'webhook_secret',
         'is_active',
@@ -27,7 +30,24 @@ class EcomAccount extends Model
         'is_active'       => 'boolean',
         'is_default'      => 'boolean',
         'guest_customers' => 'array',
+        'token_expires_at' => 'datetime',
     ];
+
+    /** True when the access token is fetched (and renewed) with an app's Client ID and secret. */
+    public function usesClientCredentials(): bool
+    {
+        return trim((string) $this->client_id) !== '' && (string) $this->decryptedClientSecret() !== '';
+    }
+
+    public function decryptedClientSecret(): ?string
+    {
+        return $this->decryptSecret($this->attributes['client_secret'] ?? null);
+    }
+
+    public function setClientSecretAttribute(?string $value): void
+    {
+        $this->attributes['client_secret'] = $this->encryptSecret($value, 'client_secret');
+    }
 
     /** ERP customer id that receives orders without customer details, for one ERP account. */
     public function guestCustomerFor(int $erpAccountId): ?string

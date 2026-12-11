@@ -40,6 +40,7 @@ class EcomAccountsController extends Controller
             'account'         => null,
             'driverLabel'     => $this->settings->ecomDisplayName(),
             'erpDisplayName'  => $this->settings->erpDisplayName(),
+            'credentialFields' => $this->accountConfig()['credential_fields'] ?? null,
         ]);
     }
 
@@ -73,6 +74,7 @@ class EcomAccountsController extends Controller
             'account'         => $account,
             'driverLabel'     => $this->settings->ecomDisplayName(),
             'erpDisplayName'  => $this->settings->erpDisplayName(),
+            'credentialFields' => $this->accountConfig()['credential_fields'] ?? null,
         ]);
     }
 
@@ -253,11 +255,13 @@ class EcomAccountsController extends Controller
     {
         $data = $request->validate($handler->rules($existing));
 
-        // An empty token on edit keeps the saved one.
-        if (empty($data['access_token'])) {
-            unset($data['access_token']);
-        } else {
-            $data['access_token'] = trim($data['access_token']);
+        // An empty secret field on edit keeps the saved value.
+        foreach (['access_token', 'client_secret', 'webhook_secret'] as $secret) {
+            if (empty($data[$secret])) {
+                unset($data[$secret]);
+            } else {
+                $data[$secret] = trim($data[$secret]);
+            }
         }
 
         $data['driver']     = $this->settings->ecomDriver();
