@@ -71,11 +71,56 @@ interface ThreePlProvider
     public function inventoryLevels(array $inventoryIds): array;
 
     /**
-     * Shipments of an order, only once the whole order has shipped.
+     * Parcels of an order that have left the warehouse (one entry each) and
+     * whether the whole order has shipped. 'complete' is false while anything
+     * is still to ship, so a partly shipped order is reported as it goes.
      *
-     * @return list<array<string, mixed>>|null null while anything is still to ship
+     * @return array{shipments: list<array<string, mixed>>, complete: bool}
      */
-    public function completedShipments(string $orderId): ?array;
+    public function shipments(string $orderId): array;
+
+    /**
+     * Whether a webhook call really comes from this 3PL, given the secret saved
+     * on the account. Each 3PL signs in its own way (a fixed header value, an
+     * HMAC, ...). False when this 3PL sends no webhooks.
+     *
+     * @param  array<string, string>  $headers  request headers, names in lower case
+     */
+    public function verifyWebhook(string $rawBody, array $headers, string $secret): bool;
+
+    /**
+     * Which order a (verified) webhook call is about. The call is only a
+     * trigger: the order is then read from the 3PL's API.
+     *
+     * Returns null when the call is not about an order (ignored), otherwise
+     * ['reference' => the ERP order number we sent, 'order_id' => the 3PL's order id],
+     * with either left out when the call does not say; with neither, every open
+     * order of the account is checked.
+     *
+     * @param  array<string, string>  $headers  request headers, names in lower case
+     * @param  array<string, mixed>   $payload  the JSON body of the call
+     * @return array{reference?: string, order_id?: string}|null
+     */
+    public function webhookTarget(array $headers, array $payload): ?array;
+
+    /**
+     * Whether this 3PL lets us create webhook subscriptions through its API.
+     * When false, the webhook address is entered in the 3PL's own dashboard.
+     */
+    public function canRegisterWebhooks(): bool;
+
+    /**
+     * Subscribe the 3PL to call $url on order events. The provider chooses the events
+     * and the signing secret (or uses the one the 3PL returns).
+     *
+     * @return array{id: string, topics: list<string>, secret: string}
+     */
+    public function registerWebhook(string $url): array;
+
+    /** @return list<array{id: string, url: string, topics: list<string>}> */
+    public function webhookSubscriptions(): array;
+
+    public function removeWebhook(string $id): void;
 
     /** @return list<array<string, mixed>> API calls made since the last take, for the sync log */
     public function takeWireLog(): array;

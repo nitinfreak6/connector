@@ -226,20 +226,85 @@ class ThreePlEcomAdapter implements EcomInterface
         throw new RuntimeException('The 3PL has no customer records. Turn customer sync off.');
     }
 
-    // ── Webhooks (not used yet: the scheduled sync polls the 3PL) ─────────
+    // ── Webhooks ──────────────────────────────────────────────────────────
+    // A 3PL calls one URL per account (routes/api.php, ThreePlWebhookController).
+    // Where the 3PL has an API for subscriptions (ShipBob) it is registered here
+    // (php artisan threepl:webhooks); otherwise the address is entered in the 3PL's
+    // own dashboard. The scheduled sync keeps polling, so a missed call only delays an update.
 
+    /** The address a 3PL account's webhooks go to. */
+    public static function webhookUrl(int $accountId): string
+    {
+        return url('/api/webhooks/3pl/' . $accountId);
+    }
+
+    /**
+     * Subscribe the account's 3PL to its webhook address and save the signing secret
+     * on the account. The topics of the Shopify-style interface are not used: each 3PL
+     * chooses its own events. The old subscription is removed after the new one exists.
+     */
     public function registerWebhooks(array $topics): array
     {
-        throw new RuntimeException('3PL webhooks are not set up yet. The scheduled sync fetches updates.');
+        $provider = $this->provider();
+
+        if (!$provider->canRegisterWebhooks()) {
+            throw new RuntimeException(
+                'This 3PL has no API for webhooks. Enter the webhook address in its dashboard (shown on the 3PL account screen).'
+            );
+        }
+
+        $account = $this->account();
+        $url     = self::webhookUrl($account->id);
+
+        // 3PLs only call https addresses that are reachable from the internet.
+        if (!str_starts_with($url, 'https://') || preg_match('#^https://(localhost|127\.|\[::1\])#', $url)) {
+            throw new RuntimeException("The 3PL can only call a public https address, not {$url}. Set APP_URL to the live address.");
+        }
+
+        $old = array_filter($provider->webhookSubscriptions(), fn (array $w) => $w['url'] === $url);
+
+        $created = $provider->registerWebhook($url);
+        $account->update(['webhook_secret' => $created['secret']]);
+
+        foreach ($old as $subscription) {
+            $provider->removeWebhook($subscription['id']);
+        }
+
+        return array_map(fn (string $topic) => ['topic' => $topic, 'id' => $created['id']], $created['topics']);
     }
 
+    /** Remove this account's subscriptions (those that point at its webhook address). */
     public function unregisterAllWebhooks(): void
     {
+        $provider = $this->provider();
+
+        if (!$provider->canRegisterWebhooks()) {
+            return;
+        }
+
+        $url = self::webhookUrl($this->account()->id);
+
+        foreach ($provider->webhookSubscriptions() as $subscription) {
+            if ($subscription['url'] === $url) {
+                $provider->removeWebhook($subscription['id']);
+            }
+        }
     }
 
+    /** @return list<array{id: string, topic: string, address: string}> every subscription of the 3PL account, with its events */
     public function listWebhooks(): array
     {
-        return [];
+        $provider = $this->provider();
+
+        if (!$provider->canRegisterWebhooks()) {
+            return [];
+        }
+
+        return array_map(fn (array $w) => [
+            'id'      => $w['id'],
+            'topic'   => implode(', ', $w['topics']),
+            'address' => $w['url'],
+        ], $provider->webhookSubscriptions());
     }
 
     // No incoming webhooks yet, so every one is rejected.
@@ -261,17 +326,43 @@ class ThreePlEcomAdapter implements EcomInterface
     }
 
     /**
-     * One combined fulfillment, reported only when the whole order has shipped,
-     * so the ERP delivery is never closed for a partly shipped order.
+     * One fulfillment per parcel that has left the warehouse, so a partly
+     * shipped order is posted to the ERP as it ships (the ERP keeps the rest as
+     * a backorder). With connectors.ecom.3pl.partial_shipments off, one combined
+     * fulfillment is reported, and only once the whole order has shipped.
+     *
+     * Every fulfillment carries order_complete: true when nothing is left to ship.
      */
     public function getFulfillmentsForOrder(string|int $orderId): array
     {
-        $shipments = $this->provider()->completedShipments((string) $orderId);
+        $result    = $this->provider()->shipments((string) $orderId);
+        $shipments = $result['shipments'];
 
-        if (!$shipments) {
+        if ($shipments === []) {
             return [];
         }
 
+        if (!self::partialShipmentsOn()) {
+            return $result['complete'] ? [$this->fulfillmentOf($shipments, true)] : [];
+        }
+
+        return array_map(fn (array $shipment) => $this->fulfillmentOf([$shipment], $result['complete']), $shipments);
+    }
+
+    /** Whether parcels of a partly shipped order are posted one by one. */
+    public static function partialShipmentsOn(): bool
+    {
+        return (bool) config('connectors.ecom.3pl.partial_shipments', true);
+    }
+
+    /**
+     * One ERP fulfillment from one or more parcels (quantities per SKU added up).
+     *
+     * @param  list<array<string, mixed>>  $shipments
+     * @return array<string, mixed>
+     */
+    private function fulfillmentOf(array $shipments, bool $orderComplete): array
+    {
         $lines = [];
         $dates = [];
         $tracking = ['number' => [], 'company' => [], 'url' => []];
@@ -295,7 +386,7 @@ class ThreePlEcomAdapter implements EcomInterface
         $number = $join($tracking['number']);
         $dates  = array_filter($dates);
 
-        return [[
+        return [
             'id'              => (string) min(array_column($shipments, 'id')),
             'status'          => 'success',
             'createdAt'       => $dates !== [] ? max($dates) : null,
@@ -305,7 +396,8 @@ class ThreePlEcomAdapter implements EcomInterface
             'trackingInfo'    => ['number' => $number, 'company' => $join($tracking['company'])],
             'line_items'      => array_values($lines),
             'location_id'     => self::LOCATION_ID,
-        ]];
+            'order_complete'  => $orderComplete,
+        ];
     }
 
     // ── Field discovery (powers the field-config / mapping menus) ─────────

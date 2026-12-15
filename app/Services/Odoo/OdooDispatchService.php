@@ -58,6 +58,7 @@ class OdooDispatchService
             );
         }
 
+        $this->useThreePlStockLocation($pickingId);
         $this->writePickingHeader($pickingId, $mappedPayload);
         $this->applyMoveLinesFromMappedPayload($pickingId, $mappedPayload);
         $this->validatePicking($pickingId);
@@ -243,7 +244,8 @@ class OdooDispatchService
             }
         }
 
-        $matched = false;
+        $matched    = false;
+        $matchedIds = [];
 
         foreach ($moves as $move) {
             foreach ($linePayloads as $linePayload) {
@@ -274,9 +276,14 @@ class OdooDispatchService
                     'values'       => $write,
                     'line_payload' => $linePayload,
                 ], $result);
-                $matched = true;
+                $matched      = true;
+                $matchedIds[] = (int) $move['id'];
                 break;
             }
+        }
+
+        if ($this->partialShipmentsOn()) {
+            $this->clearUnshippedMoves($moves, $matchedIds);
         }
 
         if (!$matched) {
@@ -287,6 +294,115 @@ class OdooDispatchService
                 'note'          => 'skipped — no stock.move matched line payload (check product_id mapping + sync_mapping:product)',
             ], null);
         }
+    }
+
+    /**
+     * A delivery shipped by a 3PL takes its stock from the 3PL's own location (the
+     * warehouse mapping, see connectors.ecom.<driver>.erp_stock_location), not from
+     * whatever else Odoo holds in the main stock location. Odoo reserves the
+     * delivery from the source location it has, so it is released, pointed at the
+     * 3PL location and reserved again. Does nothing when the delivery already
+     * starts there, or when no own location is configured or mapped. A failure
+     * is logged and the delivery goes on as before, from its original location.
+     */
+    private function useThreePlStockLocation(int $pickingId): void
+    {
+        $settings = app(\App\Services\SettingsService::class);
+
+        if (!$settings->isFulfillmentProvider()
+            || trim((string) config("connectors.ecom.{$settings->ecomDriver()}.erp_stock_location", '')) === '') {
+            return;
+        }
+
+        $target = app(\App\Services\ChannelMappingService::class)->defaultWarehouseOdooId();
+        if ($target === null || !ctype_digit((string) $target)) {
+            return;
+        }
+
+        try {
+            $row     = $this->odoo->read('stock.picking', [$pickingId], ['location_id'])[0] ?? [];
+            $current = app(OdooFieldNormalizer::class)->extractMany2OneId($row['location_id'] ?? null);
+
+            if ($current === null || $current === (int) $target) {
+                return;
+            }
+
+            foreach ([
+                ['execute_kw', 'do_unreserve', fn () => $this->odoo->executeKw('stock.picking', 'do_unreserve', [[$pickingId]])],
+                ['write', 'location_id', fn () => $this->odoo->write('stock.picking', [$pickingId], ['location_id' => (int) $target])],
+                ['execute_kw', 'action_assign', fn () => $this->odoo->executeKw('stock.picking', 'action_assign', [[$pickingId]])],
+            ] as [$op, $what, $run]) {
+                $this->recordCall($op, 'stock.picking', [
+                    'ids'  => [$pickingId],
+                    'what' => $what,
+                    'note' => "delivery taken from the 3PL stock location #{$target} (was #{$current})",
+                ], $run());
+            }
+        } catch (\Throwable $e) {
+            Log::warning("OdooDispatchService: could not move delivery #{$pickingId} to the 3PL stock location: " . $e->getMessage());
+            $this->recordCall('execute_kw', 'stock.picking', ['ids' => [$pickingId], 'what' => 'use 3PL location'], ['error' => $e->getMessage()]);
+        }
+    }
+
+    /** A 3PL ships an order parcel by parcel and the ERP keeps the rest as a backorder. */
+    private function partialShipmentsOn(): bool
+    {
+        return app(\App\Services\SettingsService::class)->isFulfillmentProvider()
+            && \App\Services\Ecom\ThreePl\ThreePlEcomAdapter::partialShipmentsOn();
+    }
+
+    /**
+     * Odoo reserves stock on every delivery line, and validating the delivery
+     * would ship all of it. For a partial shipment the lines that were not in the
+     * parcel are set to 0, so they move to the backorder.
+     *
+     * @param  list<array<string, mixed>>  $moves
+     * @param  list<int>  $shippedMoveIds
+     */
+    private function clearUnshippedMoves(array $moves, array $shippedMoveIds): void
+    {
+        $field = $this->shippedQuantityField();
+        if ($field === null) {
+            return;
+        }
+
+        foreach ($moves as $move) {
+            $id = (int) $move['id'];
+            if (in_array($id, $shippedMoveIds, true) || (isset($move[$field]) && (float) $move[$field] === 0.0)) {
+                continue;
+            }
+
+            $write = app(OdooFieldNormalizer::class)->filterWritePayload('stock.move', [$field => 0]);
+            if ($write === []) {
+                continue;
+            }
+
+            $result = $this->odoo->write('stock.move', [$id], $write);
+            $this->recordCall('write', 'stock.move', [
+                'ids'    => [$id],
+                'values' => $write,
+                'note'   => 'not in this parcel, left for the backorder',
+            ], $result);
+        }
+    }
+
+    /** The delivery line field that the 3PL's shipped quantity is written to (from the dispatch field configs). */
+    private function shippedQuantityField(): ?string
+    {
+        $settings = app(\App\Services\SettingsService::class);
+        $configs  = app(\App\Services\FieldMappingService::class)->getMappings(
+            'dispatch', $settings->ecomDriver(), $settings->erpDriver(), 'line', 'ecom_to_erp'
+        );
+
+        foreach ($configs as $config) {
+            if (str_ends_with((string) $config->ecom_field, 'quantity')) {
+                $field = trim(explode('.', (string) $config->erp_field)[0]);
+
+                return $field === '' ? null : $field;
+            }
+        }
+
+        return null;
     }
 
     /** @return list<int> */
@@ -334,6 +450,17 @@ class OdooDispatchService
      */
     private const VALIDATE_CONTEXT = ['skip_sms' => true, 'skip_immediate' => true];
 
+    /**
+     * With partial shipments on, skip_backorder makes Odoo create the backorder for
+     * what was not shipped, instead of asking in a popup that stops the validation.
+     *
+     * @return array<string, bool>
+     */
+    private function validateContext(): array
+    {
+        return self::VALIDATE_CONTEXT + ($this->partialShipmentsOn() ? ['skip_backorder' => true] : []);
+    }
+
     private function validatePicking(int $pickingId): void
     {
         try {
@@ -366,7 +493,7 @@ class OdooDispatchService
 
     private function callValidate(int $pickingId): mixed
     {
-        $kwargs = ['context' => self::VALIDATE_CONTEXT];
+        $kwargs = ['context' => $this->validateContext()];
         $result = $this->odoo->executeKw('stock.picking', 'button_validate', [[$pickingId]], $kwargs);
         $this->recordCall('execute_kw', 'stock.picking', [
             'method' => 'button_validate',

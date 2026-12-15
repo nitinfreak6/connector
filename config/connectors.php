@@ -205,6 +205,15 @@ return [
             // An order whose payment term contains one of these words is sent as
             // cash on delivery; any other order is sent as prepaid.
             'cod_keywords' => array_filter(array_map('trim', explode(',', (string) env('THREEPL_COD_KEYWORDS', 'cod,cash on delivery')))),
+            // A partly shipped order is posted to the ERP parcel by parcel (the ERP
+            // keeps the rest as a backorder). false = wait until it has all shipped.
+            'partial_shipments' => filter_var(env('THREEPL_PARTIAL_SHIPMENTS', true), FILTER_VALIDATE_BOOLEAN),
+            // Where the 3PL's stock lives in the ERP: the name of its own stock
+            // location, created under the main stock location. Empty = the main
+            // stock location itself, whose quantities the 3PL's then overwrite.
+            'erp_stock_location' => trim((string) env('THREEPL_ERP_STOCK_LOCATION', '3PL')),
+            // Header the 3PL sends the account's webhook secret in (set in its dashboard).
+            'webhook_header' => env('THREEPL_WEBHOOK_HEADER', 'X-Webhook-Token'),
             'providers'    => [
                 'shipbob' => [
                     'label'       => 'ShipBob (also Jetpack)',

@@ -35,8 +35,11 @@ class ThreePlStatusSync
         private readonly ConnectorAccountContext $context,
     ) {}
 
-    /** @return array{level: string, message: string} */
-    public function run(): array
+    /**
+     * @param  ?string  $onlyEcomOrderId  check just this 3PL order (a webhook said it changed)
+     * @return array{level: string, message: string}
+     */
+    public function run(?string $onlyEcomOrderId = null): array
     {
         // Never look across accounts: each 3PL account has its own connection.
         if ($this->context->ecomAccountId() === null) {
@@ -56,6 +59,7 @@ class ThreePlStatusSync
             ->when($this->context->ecomAccountId(), fn ($q, $id) => $q->where('ecom_account_id', $id))
             ->when($this->context->erpAccountId(), fn ($q, $id) => $q->where('erp_account_id', $id))
             ->whereNotNull('ecom_id')
+            ->when($onlyEcomOrderId, fn ($q, $id) => $q->where('ecom_id', $id))
             ->where(fn ($q) => $q->whereNull('ecom_status')->orWhereNotIn('ecom_status', [...self::FINAL, 'cancel_failed']))
             ->latest('id')
             ->limit(self::MAX_PER_RUN)

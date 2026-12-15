@@ -455,6 +455,25 @@ class OrdersController extends Controller
         return $mapping;
     }
 
+    /**
+     * The 3PL says nothing is left to ship: mark the order's earlier parcels too,
+     * so it is no longer polled for more.
+     *
+     * @param  list<array<string, mixed>>  $fulfillments
+     */
+    private function markOrderDispatchComplete(SyncMapping $orderMapping, array $fulfillments): void
+    {
+        if (!collect($fulfillments)->contains(fn ($f) => !empty($f['order_complete']))) {
+            return;
+        }
+
+        SyncMapping::where('entity_type', 'dispatch')
+            ->where('ecom_driver', $this->settings->ecomDriver())
+            ->where('erp_reference', (string) $orderMapping->erp_id)
+            ->when($orderMapping->ecom_account_id, fn ($q, $id) => $q->where('ecom_account_id', $id))
+            ->update(['order_complete' => true]);
+    }
+
     /** @param array<string, mixed> $fulfillment */
     private function dispatchFulfillmentUnchanged(SyncMapping $existing, array $fulfillment): bool
     {
@@ -492,6 +511,7 @@ class OrdersController extends Controller
             'ecom_account_id'     => $orderMapping->ecom_account_id,
             'erp_account_id'      => $orderMapping->erp_account_id,
             'ecom_status'         => $ecomStatus,
+            'order_complete'      => (bool) ($fulfillment['order_complete'] ?? false),
             'last_sync_direction' => 'ecom_to_erp',
             'erp_reference'       => $saleOrderId,
             'metadata'            => null,
@@ -1986,12 +2006,16 @@ class OrdersController extends Controller
                 ->whereNotNull('erp_id')
                 ->where('erp_id', '!=', '0')
                 ->where('last_sync_direction', $this->settings->isFulfillmentProvider() ? 'erp_to_ecom' : 'ecom_to_erp')
-                // A 3PL shipment is final once posted to the ERP: stop polling it (API rate limit).
+                // One order only, when a 3PL webhook says which order changed.
+                ->when($request->input('only_ecom_id'), fn ($q, $id) => $q->where('ecom_id', (string) $id))
+                // The last shipment of a 3PL order is final once posted to the ERP: stop polling
+                // the order (API rate limit). A partly shipped order is polled for the rest.
                 ->when($this->settings->isFulfillmentProvider(), fn ($q) => $q->whereNotIn(
                     'erp_id',
                     SyncMapping::where('entity_type', 'dispatch')
                         ->forCurrentAccounts()
                         ->where('ecom_status', SyncEntityState::DISPATCH_SENT)
+                        ->where('order_complete', true)
                         ->whereNotNull('erp_reference')
                         ->pluck('erp_reference')
                         ->all()
@@ -2009,6 +2033,8 @@ class OrdersController extends Controller
                 } finally {
                     $ctx->clear();
                 }
+
+                $this->markOrderDispatchComplete($orderMapping, $fulfillments);
 
                 foreach ($fulfillments as $fulfillment) {
                     if (($fulfillment['status'] ?? '') !== 'success') {
@@ -2509,6 +2535,7 @@ class OrdersController extends Controller
 
             $ecom         = app(EcomInterface::class);
             $fulfillments = $ecom->getFulfillmentsForOrder($orderMapping->ecom_id);
+            $this->markOrderDispatchComplete($orderMapping, $fulfillments);
             $matched      = collect($fulfillments)->filter(
                 fn ($f) => ($f['status'] ?? '') === 'success'
             );

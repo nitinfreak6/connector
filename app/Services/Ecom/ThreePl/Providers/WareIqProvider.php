@@ -336,17 +336,18 @@ class WareIqProvider implements ThreePlProvider
         };
     }
 
-    public function completedShipments(string $orderId): ?array
+    /** A WareIQ order is one parcel, so it ships whole: either nothing or everything. */
+    public function shipments(string $orderId): array
     {
         $order = $this->getOrder($orderId);
 
         if (!in_array(strtoupper((string) ($order['status'] ?? '')), self::SHIPPED_STATUSES, true)) {
-            return null;
+            return ['shipments' => [], 'complete' => false];
         }
 
         $shipping = (array) ($order['shipping_details'] ?? []);
 
-        return [[
+        return ['complete' => true, 'shipments' => [[
             'id'              => (string) $order['id'],
             'shipped_at'      => $this->dateOf($order['manifest_time'] ?? null) ?? $this->dateOf($order['order_date'] ?? null),
             'tracking_number' => $shipping['awb'] ?? null,
@@ -356,7 +357,47 @@ class WareIqProvider implements ThreePlProvider
                 'sku'      => (string) ($p['sku'] ?? ''),
                 'quantity' => (int) ($p['quantity'] ?? 0),
             ], $order['product_details'] ?? []),
-        ]];
+        ]]];
+    }
+
+    /**
+     * WareIQ posts status updates to one URL set in its dashboard (Settings ->
+     * API/Webhooks). order_id there is the reference we sent, the ERP order number.
+     */
+    public function webhookTarget(array $headers, array $payload): ?array
+    {
+        $reference = trim((string) ($payload['order_id'] ?? ''));
+
+        return $reference === '' ? null : ['reference' => $reference];
+    }
+
+    /** WareIQ does not sign calls: it sends the custom header set in its dashboard, which must equal the secret. */
+    public function verifyWebhook(string $rawBody, array $headers, string $secret): bool
+    {
+        $name = strtolower((string) config('connectors.ecom.3pl.webhook_header', 'X-Webhook-Token'));
+
+        return $secret !== '' && hash_equals($secret, (string) ($headers[$name] ?? ''));
+    }
+
+    /** The WareIQ docs have no API for webhook subscriptions: the address is entered in its dashboard. */
+    public function canRegisterWebhooks(): bool
+    {
+        return false;
+    }
+
+    public function registerWebhook(string $url): array
+    {
+        throw new RuntimeException('WareIQ has no API for webhooks. Enter the address in the WareIQ dashboard (Settings, API/Webhooks).');
+    }
+
+    public function webhookSubscriptions(): array
+    {
+        return [];
+    }
+
+    public function removeWebhook(string $id): void
+    {
+        throw new RuntimeException('WareIQ has no API for webhooks. Remove it in the WareIQ dashboard.');
     }
 
     public function takeWireLog(): array

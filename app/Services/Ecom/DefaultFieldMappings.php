@@ -119,21 +119,7 @@ class DefaultFieldMappings
             return false;
         }
 
-        // The ERP's main stock location, read through the account pair's ERP connection.
-        // The current account selection is put back afterwards.
-        $context  = app(ConnectorAccountContext::class);
-        $previous = [$context->ecomAccount(), $context->erpAccount()];
-        $context->setPairIds($account->id, $erp->id);
-
-        try {
-            $erpAdapter = app(ErpInterface::class);
-            $locationId = method_exists($erpAdapter, 'mainStockLocationId') ? $erpAdapter->mainStockLocationId() : null;
-            $label      = $locationId === null ? null : (collect($erpAdapter->getMappingOptions(ChannelMapping::TYPE_WAREHOUSE))
-                ->firstWhere('id', (string) $locationId)['label'] ?? (string) $locationId);
-        } finally {
-            $context->setEcomAccount($previous[0]);
-            $context->setErpAccount($previous[1]);
-        }
+        [$locationId, $label] = $this->erpStockLocation($account, $erp);
 
         if ($locationId === null) {
             return false;
@@ -152,6 +138,65 @@ class DefaultFieldMappings
         ]);
 
         return true;
+    }
+
+    /**
+     * Point an account's existing warehouse mapping at the ERP stock location the
+     * driver is configured to use (the 3PL's own location, see
+     * connectors.ecom.<driver>.erp_stock_location). Used for accounts set up before
+     * that location existed. Returns the location label, or null when nothing changed.
+     */
+    public function moveWarehouseMapping(EcomAccount $account, ErpAccount $erp): ?string
+    {
+        $mapping = ChannelMapping::where([
+            'type'            => ChannelMapping::TYPE_WAREHOUSE,
+            'ecom_account_id' => $account->id,
+            'erp_account_id'  => $erp->id,
+        ])->first();
+
+        if ($mapping === null) {
+            return null;
+        }
+
+        [$locationId, $label] = $this->erpStockLocation($account, $erp);
+
+        if ($locationId === null || (string) $mapping->odoo_id === (string) $locationId) {
+            return null;
+        }
+
+        $mapping->update(['odoo_id' => (string) $locationId, 'odoo_label' => $label]);
+
+        return (string) $label;
+    }
+
+    /**
+     * Where the driver's stock goes in the ERP: its own location under the main
+     * stock location when configured (and the ERP can create one), else the main
+     * stock location. The ERP is read through the account pair's connection; the
+     * current account selection is put back afterwards.
+     *
+     * @return array{0: ?int, 1: ?string} location id and label
+     */
+    private function erpStockLocation(EcomAccount $account, ErpAccount $erp): array
+    {
+        $context  = app(ConnectorAccountContext::class);
+        $previous = [$context->ecomAccount(), $context->erpAccount()];
+        $context->setPairIds($account->id, $erp->id);
+
+        try {
+            $erpAdapter = app(ErpInterface::class);
+            $own        = trim((string) config("connectors.ecom.{$account->driver}.erp_stock_location", ''));
+
+            $locationId = $own !== '' && method_exists($erpAdapter, 'ensureStockLocation') ? $erpAdapter->ensureStockLocation($own) : null;
+            $locationId ??= method_exists($erpAdapter, 'mainStockLocationId') ? $erpAdapter->mainStockLocationId() : null;
+            $label      = $locationId === null ? null : (collect($erpAdapter->getMappingOptions(ChannelMapping::TYPE_WAREHOUSE))
+                ->firstWhere('id', (string) $locationId)['label'] ?? (string) $locationId);
+        } finally {
+            $context->setEcomAccount($previous[0]);
+            $context->setErpAccount($previous[1]);
+        }
+
+        return [$locationId, $label];
     }
 
     /** @return array<string, list<array<int, ?string>>> */

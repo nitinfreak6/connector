@@ -265,6 +265,36 @@ class OdooErpAdapter implements ErpInterface
         return $id !== null && $id > 0 ? $id : null;
     }
 
+    /**
+     * An internal stock location of its own, named $name, directly under the main
+     * stock location (created when missing). The 3PL's stock is written there, so
+     * it never overwrites what the ERP holds in its main location, while Odoo
+     * still counts it in the warehouse total and can deliver from it.
+     * Null when the ERP has no warehouse.
+     */
+    public function ensureStockLocation(string $name): ?int
+    {
+        $parent = $this->mainStockLocationId();
+        $name   = trim($name);
+        if ($parent === null || $name === '') {
+            return null;
+        }
+
+        $odoo     = app(\App\Services\Odoo\OdooService::class);
+        $domain   = [['name', '=', $name], ['location_id', '=', $parent], ['usage', '=', 'internal']];
+        $existing = $odoo->searchRead('stock.location', $domain, ['id'], ['limit' => 1, 'context' => ['active_test' => false]]);
+
+        if ($existing !== []) {
+            $id = (int) $existing[0]['id'];
+            // An archived location (e.g. cleaned up by hand) is switched back on.
+            $odoo->write('stock.location', [$id], ['active' => true]);
+
+            return $id;
+        }
+
+        return (int) $odoo->create('stock.location', ['name' => $name, 'location_id' => $parent, 'usage' => 'internal']);
+    }
+
     public function formatInventoryLocationForWrite(mixed $locationId): int|string
     {
         return $this->inventory->formatInventoryLocationForWrite($locationId);

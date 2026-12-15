@@ -47,6 +47,11 @@ class ShipBobClient
         return $this->send('PATCH', $path, [], $body, $headers);
     }
 
+    public function delete(string $path): array
+    {
+        return $this->send('DELETE', $path, [], null, []);
+    }
+
     /**
      * Collect the "items" of a paged list by following its "next" links.
      *
@@ -115,11 +120,12 @@ class ShipBobClient
             Sleep::for(min(60, max(1, (int) $response->header('x-retry-after'))))->seconds();
         }
 
+        // The sync log must never keep a webhook signing secret.
         $this->wireLog[] = [
             'action'    => "{$method} {$url}",
             'query'     => null,
-            'variables' => $body,
-            'response'  => $response->json() ?? $response->body(),
+            'variables' => $this->withoutSecret($body),
+            'response'  => $this->withoutSecret($response->json()) ?? $response->body(),
         ];
 
         if ($response->failed()) {
@@ -127,6 +133,15 @@ class ShipBobClient
         }
 
         return $response->json() ?? [];
+    }
+
+    private function withoutSecret(?array $data): ?array
+    {
+        if ($data !== null && array_key_exists('secret', $data)) {
+            $data['secret'] = '(hidden)';
+        }
+
+        return $data;
     }
 
     private function errorMessage(string $method, string $path, Response $response): string

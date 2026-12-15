@@ -83,6 +83,28 @@
     </div>
 
     <div>
+        <label class="block text-sm font-medium text-gray-700 mb-1">Webhook secret <span class="text-gray-400 font-normal">(optional)</span></label>
+        <input type="password" name="webhook_secret" autocomplete="new-password"
+               placeholder="{{ isset($account) && $account->decryptedWebhookSecret() ? 'Leave blank to keep current' : 'A long random text of your choice' }}"
+               class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 font-mono">
+        <p class="text-xs text-gray-400 mt-1">
+            For instant updates, give the 3PL this webhook address
+            @if(isset($account))
+            <code class="bg-gray-100 px-1 rounded">{{ url('/api/webhooks/3pl/' . $account->id) }}</code>
+            @else
+            <span>(shown here after the account is saved)</span>
+            @endif
+            <br><strong>WareIQ:</strong> Settings → API/Webhooks: set it as the webhook URL, and add a custom header
+            <code class="bg-gray-100 px-1 rounded">{{ config('connectors.ecom.3pl.webhook_header') }}</code> with the secret you enter here.
+            <br><strong>ShipBob:</strong> leave the secret empty and run
+            <code class="bg-gray-100 px-1 rounded">php artisan threepl:webhooks {{ $account->id ?? '' }}</code>:
+            it creates the subscription at ShipBob and saves the secret here. (Or create it by hand in Integrations → Webhooks and enter the
+            <code class="bg-gray-100 px-1 rounded">whsec_</code> secret here.)
+            <br>Without it the scheduled sync still picks up every update. Stored encrypted.
+        </p>
+    </div>
+
+    <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">Send orders from <span class="text-red-500">*</span></label>
         <input type="date" name="sync_from" required
                value="{{ old('sync_from', isset($account) ? substr((string) $account->sync_from, 0, 10) : now()->toDateString()) }}"

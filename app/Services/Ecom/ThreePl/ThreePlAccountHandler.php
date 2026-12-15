@@ -21,6 +21,7 @@ class ThreePlAccountHandler implements EcomAccountHandler
             'shop'         => 'required|in:' . implode(',', $envs),
             'access_token' => ($existing && $this->providers->keyFor($existing) === $provider ? 'nullable' : 'required') . '|string|max:4000',
             'sync_from'    => 'required|date',
+            'webhook_secret' => 'nullable|string|max:200',
         ];
     }
 

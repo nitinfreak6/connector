@@ -160,21 +160,96 @@ class ShipBobProvider implements ThreePlProvider
         ]);
     }
 
-    public function completedShipments(string $orderId): ?array
+    public function shipments(string $orderId): array
     {
-        if (($this->getOrder($orderId)['status'] ?? '') !== 'Fulfilled') {
-            return null;
+        $status = (string) ($this->getOrder($orderId)['status'] ?? '');
+
+        // Nothing has left the warehouse before the order is (partly) fulfilled.
+        if (!in_array($status, ['Fulfilled', 'PartiallyFulfilled'], true)) {
+            return ['shipments' => [], 'complete' => false];
         }
 
-        $shipments = array_values(array_filter(
+        $live = array_values(array_filter(
             $this->client->get('/order/' . rawurlencode($orderId) . '/shipment'),
             fn (array $s) => !in_array($s['status'] ?? '', self::DEAD_SHIPMENTS, true)
         ));
+        $sent = array_values(array_filter($live, fn (array $s) => ($s['status'] ?? '') === 'Completed'));
 
-        if ($shipments === [] || array_filter($shipments, fn (array $s) => ($s['status'] ?? '') !== 'Completed')) {
+        return [
+            'shipments' => $this->shipmentRows($sent),
+            'complete'  => $status === 'Fulfilled' && $live !== [] && count($sent) === count($live),
+        ];
+    }
+
+    /**
+     * ShipBob signs calls the "Standard Webhooks" way (API version 2026-07): HMAC-SHA256,
+     * base64, over "<webhook-id>.<webhook-timestamp>.<raw body>". The key is the base64
+     * part of the subscription secret after "whsec_" (a secret without that prefix is used
+     * as it is). webhook-signature lists "v1,<signature>" entries; one must match.
+     * The older 1.0/2.0 webhooks have no documented signature and are refused.
+     */
+    public function verifyWebhook(string $rawBody, array $headers, string $secret): bool
+    {
+        $id        = (string) ($headers['webhook-id'] ?? '');
+        $timestamp = (string) ($headers['webhook-timestamp'] ?? '');
+        $signature = trim((string) ($headers['webhook-signature'] ?? ''));
+
+        if ($secret === '' || $id === '' || $timestamp === '' || $signature === '') {
+            return false;
+        }
+
+        $key = str_starts_with($secret, 'whsec_') ? base64_decode(substr($secret, 6), true) : $secret;
+        if ($key === false || $key === '') {
+            return false;
+        }
+
+        $expected = base64_encode(hash_hmac('sha256', "{$id}.{$timestamp}.{$rawBody}", $key, true));
+
+        foreach (preg_split('/\s+/', $signature) as $entry) {
+            [$version, $value] = array_pad(explode(',', $entry, 2), 2, '');
+
+            if ($version === 'v1' && hash_equals($expected, $value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Only order and shipment topics matter (not returns, billing, inbound). ShipBob's docs
+     * do not show the event body, so the order is looked for under the likely names;
+     * when none is found, every open order of the account is checked instead.
+     */
+    public function webhookTarget(array $headers, array $payload): ?array
+    {
+        $topic = strtolower((string) ($headers['x-webhook-topic'] ?? $headers['shipbob-topic'] ?? ''));
+
+        if ($topic !== '' && !preg_match('/^(order|shipment)[._]/', $topic)) {
             return null;
         }
 
+        $find = function (array $names) use ($payload): ?string {
+            foreach ($names as $name) {
+                $value = data_get($payload, $name);
+
+                if ((is_string($value) || is_int($value)) && trim((string) $value) !== '') {
+                    return trim((string) $value);
+                }
+            }
+
+            return null;
+        };
+
+        return array_filter([
+            'reference' => $find(['reference_id', 'order_reference_id', 'order.reference_id', 'data.reference_id', 'data.order.reference_id']),
+            'order_id'  => $find(['order_id', 'shipbob_order_id', 'order.id', 'data.order_id', 'data.order.id']),
+        ]);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function shipmentRows(array $shipments): array
+    {
         return array_map(fn (array $s) => [
             'id'              => (string) ($s['id'] ?? ''),
             'shipped_at'      => $s['actual_fulfillment_date'] ?? $s['created_date'] ?? null,
@@ -188,12 +263,90 @@ class ShipBobProvider implements ThreePlProvider
         ], $shipments);
     }
 
+    /**
+     * Cancelled comes from the order status. ShipBob has no delivered order status, but
+     * every shipment carries a delivery_date once it reached the customer: the order is
+     * delivered when it is fulfilled and all its live shipments have one.
+     */
     public function orderOutcome(string $id): ?string
     {
-        // Only cancellations are read from ShipBob's order status.
-        $status = strtolower(trim((string) ($this->getOrder($id)['status'] ?? '')));
+        $order  = $this->getOrder($id);
+        $status = strtolower(trim((string) ($order['status'] ?? '')));
 
-        return in_array($status, ['cancelled', 'canceled'], true) ? 'cancelled' : null;
+        if (in_array($status, ['cancelled', 'canceled'], true)) {
+            return 'cancelled';
+        }
+
+        if ($status !== 'fulfilled') {
+            return null;
+        }
+
+        $live = array_filter(
+            (array) ($order['shipments'] ?? []),
+            fn ($s) => is_array($s) && !in_array($s['status'] ?? '', self::DEAD_SHIPMENTS, true)
+        );
+
+        foreach ($live as $shipment) {
+            if (trim((string) ($shipment['delivery_date'] ?? '')) === '') {
+                return null;
+            }
+        }
+
+        return $live === [] ? null : 'delivered';
+    }
+
+    // ── Webhook subscriptions (API 2026-07: POST/GET/DELETE /webhook) ─────
+
+    /** Events that change what the connector reports: shipped, delivered, cancelled. */
+    private const WEBHOOK_TOPICS = [
+        'order.shipped',
+        'order.delivered',
+        'order.shipment.delivered',
+        'order.shipment.cancelled',
+    ];
+
+    public function canRegisterWebhooks(): bool
+    {
+        return true;
+    }
+
+    /**
+     * ShipBob signs with a secret shaped "whsec_" + 32 base64 characters, which is the
+     * base64 of 24 random bytes. We choose it, send it, and keep what ShipBob returns.
+     */
+    public function registerWebhook(string $url): array
+    {
+        $secret  = 'whsec_' . base64_encode(random_bytes(24));
+        $created = $this->client->post('/webhook', [
+            'topics'      => self::WEBHOOK_TOPICS,
+            'url'         => $url,
+            'description' => 'ERP connector: order shipped, delivered, cancelled',
+            'secret'      => $secret,
+        ]);
+
+        if (trim((string) ($created['id'] ?? '')) === '') {
+            throw new RuntimeException('The 3PL accepted the webhook but returned no id.');
+        }
+
+        return [
+            'id'     => (string) $created['id'],
+            'topics' => array_values($created['topics'] ?? self::WEBHOOK_TOPICS),
+            'secret' => trim((string) ($created['secret'] ?? '')) !== '' ? (string) $created['secret'] : $secret,
+        ];
+    }
+
+    public function webhookSubscriptions(): array
+    {
+        return array_map(fn (array $w) => [
+            'id'     => (string) ($w['id'] ?? ''),
+            'url'    => (string) ($w['url'] ?? ''),
+            'topics' => array_values($w['topics'] ?? []),
+        ], $this->client->items('/webhook', ['RecordsPerPage' => 100]));
+    }
+
+    public function removeWebhook(string $id): void
+    {
+        $this->client->delete('/webhook/' . rawurlencode($id));
     }
 
     public function takeWireLog(): array

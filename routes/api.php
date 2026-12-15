@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\ThreePlWebhookController;
 use App\Http\Controllers\WebhookController;
 use App\Http\Middleware\VerifyEcomWebhook;
 use Illuminate\Support\Facades\Route;
@@ -18,6 +19,10 @@ use Illuminate\Support\Facades\Route;
 | (ProcessShopify*Job) and reads X-Shopify-* headers. Generalising the
 | inbound handler/jobs per driver is the remaining step — see notes.
 */
+// A 3PL's order updates, one address per 3PL account; the account's own secret
+// is checked in ThreePlWebhookController.
+Route::post('webhooks/3pl/{account}', [ThreePlWebhookController::class, 'status'])->whereNumber('account');
+
 Route::prefix('webhooks/{driver}')
     ->middleware(VerifyEcomWebhook::class)
     ->group(function () {

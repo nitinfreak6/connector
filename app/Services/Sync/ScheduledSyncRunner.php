@@ -186,8 +186,11 @@ class ScheduledSyncRunner
         return $this->summarize('Orders', $steps);
     }
 
-    /** @return array{level: string, message: string, steps?: list<array>} */
-    public function runDispatch(): array
+    /**
+     * @param  ?string  $onlyEcomOrderId  just this 3PL order, when a webhook says which one changed
+     * @return array{level: string, message: string, steps?: list<array>}
+     */
+    public function runDispatch(?string $onlyEcomOrderId = null): array
     {
         if (!$this->settings->isSalesOrderSyncEnabled()) {
             return $this->skipped('Dispatch skipped — sales order sync is disabled.');
@@ -206,13 +209,17 @@ class ScheduledSyncRunner
         }
 
         if ($this->settings->allowsDispatchEcomToErp()) {
-            $steps[] = $this->invoke(OrdersController::class, 'fetchDispatch', ['direction' => 'ecom_to_erp']);
+            $steps[] = $this->invoke(
+                OrdersController::class,
+                'fetchDispatch',
+                ['direction' => 'ecom_to_erp'] + ($onlyEcomOrderId !== null ? ['only_ecom_id' => $onlyEcomOrderId] : [])
+            );
             $steps[] = $this->invoke(OrdersController::class, 'postDispatch', ['direction' => 'ecom_to_erp']);
         }
 
         if ($steps !== [] && $this->settings->isFulfillmentProvider()) {
             $this->restorePair($pair);
-            $steps[] = app(ThreePlStatusSync::class)->run();
+            $steps[] = app(ThreePlStatusSync::class)->run($onlyEcomOrderId);
         }
 
         if ($steps === []) {

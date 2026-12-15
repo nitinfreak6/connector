@@ -24,6 +24,7 @@ class SyncMapping extends Model
         'ecom_updated_at',
         'last_sync_direction',
 		'ecom_status',
+        'order_complete',
         'sync_message',
         'odoo_id',
         'shopify_id',
@@ -33,6 +34,7 @@ class SyncMapping extends Model
     ];
 
     protected $casts = [
+        'order_complete' => 'boolean',
         'last_synced_at' => 'datetime',
         'erp_updated_at' => 'datetime',
         'ecom_updated_at' => 'datetime',

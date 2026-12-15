@@ -9,8 +9,8 @@ Several 3PL accounts can each use a different provider.
 |---|---|---|
 | Products | Odoo -> 3PL | Every variant needs an Internal Reference (SKU) |
 | Sales orders | Odoo -> 3PL | Confirmed orders dated on or after "Send orders from" |
-| Stock | 3PL -> Odoo | On-hand quantity **overwrites** the mapped Odoo location |
-| Shipment + tracking | 3PL -> Odoo | Posted when the whole order has shipped; validates the delivery |
+| Stock | 3PL -> Odoo | On-hand quantity **overwrites** the mapped Odoo location, by default a stock location of its own called `3PL` |
+| Shipment + tracking | 3PL -> Odoo | Posted parcel by parcel as it ships; validates the delivery, Odoo keeps the rest as a backorder |
 
 ## Setup
 
@@ -25,7 +25,7 @@ Several 3PL accounts can each use a different provider.
 4. Odoo Accounts: add the Odoo connection first.
 5. 3PL Accounts: add account (provider, Sandbox, token, "Send orders from"), then save.
    This tests the connection and creates the default field mappings.
-6. Mappings -> Warehouse: map one Odoo stock location to "3PL warehouse".
+6. Mappings -> Warehouse: saving the account maps "3PL warehouse" to the Odoo stock location `3PL` (created under the main stock location). Change it here if needed.
 7. Test with one product and one order before using Production.
 
 ## Testing without a 3PL account
@@ -44,10 +44,11 @@ The fake follows our reading of ShipBob's docs, so real-API behaviour still need
 ## Limits
 
 - An order cannot be edited from here after it is sent. Change it in the 3PL dashboard.
-- No webhooks yet; the scheduled sync polls the 3PL.
+- Webhooks (instant updates): WareIQ and ShipBob (API 2026-07 subscriptions); the older ShipBob 1.0/2.0 webhooks are refused (no documented signature).
 - Product weight is not mapped (Odoo uses kg, units on the 3PL side are unconfirmed).
 - Shipping method is the fixed value `Standard`, type `DTC` (edit in Field Config).
 - A delivery with the same product on two lines is not validated automatically.
+- Partial shipments, the `3PL` stock location (and delivering from it) and webhooks are built but **not yet tested against a real Odoo** (the test Odoo trial ended 12 Dec 2026) or a real WareIQ/ShipBob webhook call. Tested: the parcel-by-parcel flow against the fake ShipBob server, the webhook endpoint (WareIQ header and ShipBob signature), and the Odoo calls against a stand-in.
 - Tested against a real test Odoo and the fake ShipBob server only, not ShipBob itself.
 - Confirm with Jetpack that they use the same API address and token as ShipBob.
 
@@ -81,6 +82,12 @@ New:
 - resources/views/dashboard/accounts/ecom/form-3pl.blade.php
 - database/migrations/2026_12_03_000001_hide_unused_general_settings.php
 - database/migrations/2026_12_03_000002_add_sync_from_to_ecom_accounts.php
+- database/migrations/2026_12_14_000001_add_order_complete_to_sync_mappings.php
+- database/migrations/2026_12_14_000002_allow_more_webhook_sources.php
+- app/Http/Controllers/ThreePlWebhookController.php
+- app/Jobs/Inbound/ProcessThreePlWebhookJob.php
+- app/Console/Commands/ThreePlStockLocationCommand.php
+- app/Console/Commands/ThreePlWebhooksCommand.php
 
 Changed:
 
@@ -93,6 +100,14 @@ Changed:
 - app/Services/Sync/ScheduledSyncRunner.php
 - app/Services/Erp/Odoo/OdooErpAdapter.php
 - app/Services/Odoo/OdooDispatchService.php
+- app/Services/Sync/ScheduledSyncRunner.php
+- app/Services/Sync/ThreePlStatusSync.php
+- app/Services/Ecom/ThreePl/ThreePlProvider.php
+- app/Services/Ecom/ThreePl/Providers/ShipBobProvider.php
+- app/Services/Ecom/ThreePl/Providers/WareIqProvider.php
+- app/Services/Ecom/ThreePl/ThreePlAccountHandler.php
+- app/Models/SyncMapping.php
+- routes/api.php
 - app/Jobs/Erp/FetchErpOrdersJob.php
 - app/Http/Controllers/Dashboard/EcomAccountsController.php
 - app/Http/Controllers/Dashboard/OrdersController.php
@@ -127,10 +142,75 @@ does not, merge instead of overwriting.
 - A WareIQ product is one SKU, so every Odoo variant needs its own Internal Reference.
 - India fields (tested live): an order whose Odoo payment term contains "cod" or "cash on delivery" (words in `THREEPL_COD_KEYWORDS`) is sent as COD, the rest as prepaid. HSN comes from the Odoo product field in `ODOO_HSN_FIELD` (default `l10n_in_hsn_code`), the GST rate from the product/line sales taxes (percent taxes only). WareIQ gets IGST, or CGST + SGST when `WAREIQ_ORIGIN_STATE` matches the buyer's state. The COD amount is the tax-inclusive total. Discounts and delivery charges: a COD parcel collects Odoo's own order total (discounts, tax and delivery included). The Odoo delivery line (flagged as delivery) is sent as the shipping charge, not as a product, and each line's discount is sent as an amount. Other providers (ShipBob) ignore these fields. Existing 3PL accounts get the new mapping rows from a migration.
 
+## Partial shipments
+
+A 3PL can ship one order in several parcels (ShipBob does; a WareIQ order is one parcel).
+Each parcel is posted to Odoo as its own dispatch: the delivery is validated with the shipped
+quantities, lines that were not in the parcel are set to 0, and Odoo creates a backorder for the
+rest (the `skip_backorder` context makes Odoo do it without asking). The next parcel goes to the
+backorder. The order is polled until the 3PL says nothing is left to ship.
+
+- `THREEPL_PARTIAL_SHIPMENTS=false` goes back to the old behaviour: nothing is posted until the
+  whole order has shipped, then one combined dispatch.
+- Each parcel has the 3PL's own shipment id, so a parcel is never posted twice.
+- Migration `2026_12_14_000001` adds `sync_mappings.order_complete`; existing 3PL dispatches count as complete.
+
+## Stock in its own Odoo location
+
+3PL stock used to overwrite the main stock location (WH/Stock), which is wrong when Odoo also holds
+stock of its own. Now a 3PL account's warehouse mapping points to a location called `3PL`, created
+under the main stock location (name: `THREEPL_ERP_STOCK_LOCATION`; empty = the main location as before).
+Odoo still counts it in the warehouse total and can deliver from it.
+
+- New accounts get it when they are saved.
+- Existing accounts: run `php artisan threepl:stock-location` (all active 3PL accounts) or
+  `php artisan threepl:stock-location 36` (one account). It only changes the mapping; stock already
+  written to the main location stays there until you correct it in Odoo.
+- Deliveries use it too: when a parcel is posted, the delivery is released, its source location is set to
+  the mapped 3PL location and it is reserved again, so Odoo takes the stock from `3PL` and never from the
+  stock Odoo holds itself. If that step fails the delivery goes on from its original location and a warning
+  is logged. Nothing is done when no own location is configured.
+- Limit: if `3PL` has less stock than the parcel (the stock sync has not run yet), the delivery still
+  validates and `3PL` goes below 0 until the next stock sync resets it to what the 3PL reports.
+
+## Webhooks (instant updates, WareIQ)
+
+Without webhooks, shipments, tracking and delivery are picked up at the next scheduled sync. With them,
+WareIQ calls the connector when an order changes, and the connector runs the same dispatch sync for that
+one order.
+
+1. 3PL Accounts -> edit the WareIQ account -> set a **Webhook secret** (any long random text) and save.
+2. The screen shows the webhook address, `<your connector address>/api/webhooks/3pl/<account id>`.
+3. **WareIQ:** dashboard -> Settings -> API/Webhooks: set that address as the third-party webhook URL and add the
+   custom header `X-Webhook-Token` (name: `THREEPL_WEBHOOK_HEADER`) with the same secret (WareIQ does not sign calls).
+   **ShipBob (automatic):** run `php artisan threepl:webhooks <account id>` (leave the secret empty). It creates the
+   subscription through ShipBob's API for `order.shipped`, `order.delivered`, `order.shipment.delivered` and
+   `order.shipment.cancelled`, with a generated `whsec_` secret that it saves (encrypted) on the account.
+   Running it again replaces the account's subscription (new secret); `--list` shows the subscriptions at ShipBob,
+   `--remove` deletes the account's one. Other subscriptions on the ShipBob account are never touched.
+   It needs `APP_URL` to be the public **https** address (ShipBob cannot call localhost) and a token with
+   `webhooks_write` (ShipBob's docs do not say which scope the call needs).
+   **ShipBob (by hand):** dashboard -> Integrations -> Webhooks -> create a subscription with that address,
+   then enter the secret ShipBob shows (starts with `whsec_`) as the Webhook secret.
+   The call is checked with ShipBob's HMAC-SHA256 signature
+   (`webhook-id`, `webhook-timestamp`, `webhook-signature`); a repeated `webhook-id` is not processed twice.
+   The address must be HTTPS and answer within a few seconds.
+4. The call is answered at once and processed on the `webhooks` queue (run a queue worker for it,
+   like for the Shopify webhooks; with `QUEUE_CONNECTION=sync` it runs inside the call).
+
+What the connector does with a call: it checks the secret or signature (401 otherwise), takes only the order
+(WareIQ: its reference; ShipBob: its reference or order id) from the body, reads that order from the 3PL's API,
+and runs shipments + status for it. ShipBob's docs do not show the event body, so if the order cannot be found
+in it, every open order of the account is checked instead. Return, billing and inbound topics are ignored. Nothing in the call
+body is trusted as data, so a forged call can at most cause an extra check. Calls show on the Webhooks page.
+The scheduled sync keeps running, so a missed call only delays an update.
+Not tested with a real WareIQ or ShipBob call yet; the formats follow their documentation.
+
 ## What happens after an order is sent
 
 - **Cancelled in the ERP:** the connector cancels it at the 3PL on the next orders run. If the 3PL refuses (already picked up or shipped) it shows a warning on every run until someone handles it in the 3PL dashboard. An order already cancelled at the 3PL counts as done.
-- **Delivered, returned (RTO) or cancelled at the 3PL:** read on the dispatch run, stored once on the order, and left as a note on the ERP order. Returned and cancelled orders show a warning, because someone has to refund, resend or cancel. WareIQ reports all three; ShipBob only cancellations.
+- **Delivered, returned (RTO) or cancelled at the 3PL:** read on the dispatch run, stored once on the order, and left as a note on the ERP order. Returned and cancelled orders show a warning, because someone has to refund, resend or cancel. WareIQ reports all three. ShipBob reports cancelled and delivered: it has no delivered order status, so an order counts as delivered when it is fulfilled and every shipment has a `delivery_date` (checked on each dispatch run, and at once when an `order.delivered` webhook arrives). ShipBob does not report returns here.
 - **Changed in the ERP after sending:** the 3PL order is not edited (neither WareIQ nor ShipBob is wired for that). The order is marked sent with a note, and counted once as "changed after sending".
 - **Older than the start date:** reported as "skipped", not as a failure, and sent automatically if the start date is moved back.
-- **Not done yet:** partial shipments, instant updates through webhooks (status is polled), and keeping 3PL stock in its own Odoo location (it is written to the mapped location, WH/Stock by default; change the mapping under Mappings → Warehouse).
+- **Not done yet:** a webhook API for WareIQ (its docs have none, so the address is entered in its dashboard), and ShipBob returns.
+- **Not tested on the real ShipBob:** creating the subscription (it follows the OpenAPI file of API 2026-07 and is tested against the local fake), and whether ShipBob keeps the secret we send. The code saves the secret ShipBob returns, so it still works if ShipBob generates its own.

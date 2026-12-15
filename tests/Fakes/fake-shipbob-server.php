@@ -14,7 +14,8 @@
 | Test controls (not part of ShipBob):
 |   POST /_fake/stock  {"sku": "A1", "on_hand": 25}
 |   POST /_fake/ship   {"order_id": 5000001, "carrier": "UPS", "tracking_number": "1Z..."}
-|                      add "partial": true to ship only the first line
+|                      add "partial": true to ship only the first line; call again to ship the rest
+|   POST /_fake/deliver {"order_id": 5000001}   mark its shipped parcels as delivered
 |   GET  /_fake/state  everything stored
 |   POST /_fake/reset  start empty
 |
@@ -202,11 +203,25 @@ if (str_starts_with($uri, '/_fake/')) {
             fake_error(422, 'Order is cancelled.');
         }
 
-        $lines   = $order['products'];
+        // Lines already in a Completed shipment are done; a second call ships what is left.
+        $done = [];
+        foreach ($order['shipments'] as $s) {
+            if (($s['status'] ?? '') === 'Completed') {
+                foreach ($s['products'] as $p) {
+                    $done[$p['reference_id']] = true;
+                }
+            }
+        }
+        $lines = array_values(array_filter($order['products'], fn ($p) => !isset($done[$p['reference_id']])));
+        if ($lines === []) {
+            fake_error(422, 'Order has already shipped.');
+        }
+
         $partial = !empty($body['partial']) && count($lines) > 1;
         $ship    = $partial ? [array_shift($lines)] : $lines;
 
-        $order['shipments'] = [[
+        $order['shipments'] = array_values(array_filter($order['shipments'], fn ($s) => ($s['status'] ?? '') === 'Completed'));
+        $order['shipments'][] = [
             'id'                      => fake_id($state),
             'order_id'                => (int) $id,
             'reference_id'            => $order['reference_id'],
@@ -215,7 +230,7 @@ if (str_starts_with($uri, '/_fake/')) {
             'actual_fulfillment_date' => fake_now(),
             'tracking'                => [
                 'carrier'         => (string) ($body['carrier'] ?? 'USPS'),
-                'tracking_number' => (string) ($body['tracking_number'] ?? ('FAKE' . $id)),
+                'tracking_number' => (string) ($body['tracking_number'] ?? ('FAKE' . $id . '-' . count($order['shipments']))),
                 'tracking_url'    => 'https://tracking.example/' . rawurlencode((string) ($body['tracking_number'] ?? ('FAKE' . $id))),
             ],
             'products'                => array_map(fn ($p) => [
@@ -225,7 +240,7 @@ if (str_starts_with($uri, '/_fake/')) {
                 'name'            => $p['name'] ?? $p['sku'],
                 'inventory_items' => [['id' => $state['inventory'][$p['sku']]['inventory_id'], 'name' => $p['sku'], 'quantity' => $p['quantity']]],
             ], $ship),
-        ]];
+        ];
 
         if ($partial) {
             $order['shipments'][] = [
@@ -252,6 +267,24 @@ if (str_starts_with($uri, '/_fake/')) {
         fake_reply(200, $result);
     }
 
+    if ($action === 'deliver' && $method === 'POST') {
+        // Marks the shipments that have left the warehouse as delivered to the customer.
+        $id = fake_find_order($state, $body);
+        if ($id === null) {
+            fake_error(404, 'Order not found.');
+        }
+        $count = 0;
+        foreach ($state['orders'][$id]['shipments'] as &$s) {
+            if (($s['status'] ?? '') === 'Completed' && empty($s['delivery_date'])) {
+                $s['delivery_date'] = fake_now();
+                $count++;
+            }
+        }
+        unset($s);
+        fake_state_save($stateFile, $state);
+        fake_reply(200, ['delivered_shipments' => $count, 'order' => $state['orders'][$id]]);
+    }
+
     fake_error(404, 'Unknown test control.');
 }
 
@@ -268,6 +301,7 @@ if ($token === '' || ($expected !== '' && !hash_equals($expected, $token))) {
 }
 
 $state['requests'][] = ['at' => fake_now(), 'call' => "{$method} {$path}", 'query' => $query];
+$state['request_total'] = ($state['request_total'] ?? 0) + 1; // the list above keeps only the last 200
 
 // Channels
 if ($method === 'GET' && $path === '/channel') {
@@ -466,6 +500,48 @@ if (preg_match('#^/order/(\d+):cancel$#', $path, $om) && $method === 'POST') {
     unset($order);
     fake_state_save($stateFile, $state);
     fake_reply(200, $result);
+}
+
+// Webhook subscriptions (as in the 2026-07 OpenAPI file: https url, whsec_ + 32 base64 characters)
+if ($path === '/webhook' && $method === 'POST') {
+    $topics = $body['topics'] ?? null;
+    $url    = (string) ($body['url'] ?? '');
+    $secret = $body['secret'] ?? null;
+    if (!is_array($topics) || $topics === [] || !str_starts_with($url, 'https://')) {
+        fake_reply(422, ['title' => 'topics and an https url are required', 'status' => 422]);
+    }
+    if ($secret !== null && !preg_match('#^whsec_[a-zA-Z0-9+/]{32}$#', (string) $secret)) {
+        fake_reply(422, ['title' => 'secret must look like whsec_ followed by 32 base64 characters', 'status' => 422]);
+    }
+    $hook = [
+        'id'          => (string) fake_id($state),
+        'url'         => $url,
+        'topics'      => array_values($topics),
+        'description' => $body['description'] ?? null,
+        'secret'      => $secret ?? ('whsec_' . base64_encode(random_bytes(24))),
+        'enabled'     => true,
+        'created_at'  => fake_now(),
+    ];
+    $state['webhooks'][$hook['id']] = $hook;
+    fake_state_save($stateFile, $state);
+    fake_reply(200, array_diff_key($hook, ['enabled' => 1]));
+}
+
+if ($path === '/webhook' && $method === 'GET') {
+    // The list never shows the secret.
+    $page = fake_page(array_map(fn ($h) => array_diff_key($h, ['secret' => 1]), array_values($state['webhooks'] ?? [])), $query);
+    fake_state_save($stateFile, $state);
+    fake_reply(200, $page);
+}
+
+if (preg_match('#^/webhook/(\d+)$#', $path, $wm) && $method === 'DELETE') {
+    if (!isset($state['webhooks'][$wm[1]])) {
+        fake_error(404, 'Webhook subscription not found.');
+    }
+    unset($state['webhooks'][$wm[1]]);
+    fake_state_save($stateFile, $state);
+    http_response_code(204);
+    exit;
 }
 
 // Inventory
