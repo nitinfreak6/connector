@@ -37,7 +37,14 @@ Route::post('/logout', [LoginController::class, 'logout'])->name('logout')->midd
 | Dashboard (auth required)
 |--------------------------------------------------------------------------
 */
-Route::middleware(['auth'])->prefix('dashboard')->name('dashboard')->group(function () {
+Route::middleware(['auth', 'shoptype'])->prefix('dashboard')->name('dashboard')->group(function () {
+
+    // Which shop type the screens show, when more than one is connected.
+    Route::post('/shop-type', function (\Illuminate\Http\Request $request) {
+        $request->session()->put(\App\Http\Middleware\UseViewedShopType::SESSION_KEY, (string) $request->input('shop_type'));
+
+        return redirect()->route('dashboard');
+    })->name('.shop-type');
 
     // Overview
     Route::get('/', [OverviewController::class, 'index'])->name('');

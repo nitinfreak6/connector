@@ -109,7 +109,10 @@ final class EntityPairScope
                 ->where($ecomIdKey, $keys[$ecomIdKey])
                 ->where('ecom_account_id', $ecomAccountId)
                 ->whereNotNull('erp_account_id')
-                ->whereNotIn('erp_account_id', $validErps);
+                ->whereNotIn('erp_account_id', $validErps)
+                // A row that links two real records is never clutter: deleting it
+                // makes the next run create the record a second time.
+                ->where(fn ($q) => $q->whereNull('erp_id')->orWhere('erp_id', ''));
 
             if ($driverKey && isset($keys[$driverKey])) {
                 $deleteQuery->where($driverKey, $keys[$driverKey]);
@@ -139,7 +142,8 @@ final class EntityPairScope
             ->where($ecomIdKey, $keys[$ecomIdKey])
             ->where('ecom_account_id', $ecomAccountId)
             ->whereNotNull('erp_account_id')
-            ->whereNotIn('ecom_status', SyncEntityState::SYNCED_ALIASES);
+            ->whereNotIn('ecom_status', SyncEntityState::SYNCED_ALIASES)
+            ->where(fn ($q) => $q->whereNull('erp_id')->orWhere('erp_id', ''));
 
         if ($driverKey && isset($keys[$driverKey])) {
             $pendingDelete->where($driverKey, $keys[$driverKey]);
@@ -178,7 +182,9 @@ final class EntityPairScope
             ->where($erpIdKey, $keys[$erpIdKey])
             ->where('erp_account_id', $erpAccountId)
             ->whereNotNull('ecom_account_id')
-            ->whereNotIn('ecom_account_id', $validEcoms);
+            ->whereNotIn('ecom_account_id', $validEcoms)
+            // Another store's link to this record (e.g. the shop the order came from) stays.
+            ->where(fn ($q) => $q->whereNull('ecom_id')->orWhere('ecom_id', ''));
 
         if ($driverKey && isset($keys[$driverKey])) {
             $deleteQuery->where($driverKey, $keys[$driverKey]);

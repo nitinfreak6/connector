@@ -163,6 +163,17 @@ return [
             'icon'         => '🛍️',
             'color'        => 'green',
             'credentials'  => [],
+            // Starting field mappings, see config/default_mappings.php.
+            'default_mappings' => 'default_mappings.shopify',
+            // Email the customer when a 3PL shipment is marked shipped in the store.
+            'notify_customer_on_shipment' => (bool) env('SHOPIFY_NOTIFY_CUSTOMER_ON_SHIPMENT', false),
+            // Directions used when another shop type is the one in Global Settings.
+            'sync_modes' => [
+                'product_sync_mode'     => 'erp_to_ecom',
+                'inventory_sync_mode'   => 'ecom_to_erp',
+                'customer_sync_mode'    => 'ecom_to_erp',
+                'sales_order_sync_mode' => 'ecom_to_erp',
+            ],
             // Account screen: save/test rules and the app credential fields.
             'account'      => [
                 'handler'           => \App\Services\Shopify\ShopifyAccountHandler::class,
@@ -212,6 +223,9 @@ return [
             // location, created under the main stock location. Empty = the main
             // stock location itself, whose quantities the 3PL's then overwrite.
             'erp_stock_location' => trim((string) env('THREEPL_ERP_STOCK_LOCATION', '3PL')),
+            // Give the 3PL a public address of each new product's ERP image, where its API
+            // takes one (WareIQ). Needs APP_URL to be a public https address.
+            'product_images' => filter_var(env('THREEPL_PRODUCT_IMAGES', true), FILTER_VALIDATE_BOOLEAN),
             // Header the 3PL sends the account's webhook secret in (set in its dashboard).
             'webhook_header' => env('THREEPL_WEBHOOK_HEADER', 'X-Webhook-Token'),
             'providers'    => [
@@ -219,6 +233,16 @@ return [
                     'label'       => 'ShipBob (also Jetpack)',
                     'class'       => \App\Services\Ecom\ThreePl\Providers\ShipBobProvider::class,
                     'api_version' => env('SHIPBOB_API_VERSION', '2026-07'),
+                    // ShipBob holds an order whose products have no packaging preference,
+                    // so it is set on products that have none. Ids: GET /packaging-requirement
+                    // (1 = no requirements, 1 = box). 0 = leave it to the ShipBob dashboard.
+                    // ShipBob wants ounces; this turns the ERP's weight into ounces
+                    // (ERP in kg: 35.27396, ERP in lb: 16).
+                    'weight_factor' => (float) env('SHIPBOB_WEIGHT_FACTOR', 35.27396),
+                    'packaging'   => [
+                        'requirement_id'   => (int) env('SHIPBOB_PACKAGING_REQUIREMENT_ID', 1),
+                        'material_type_id' => (int) env('SHIPBOB_PACKAGING_MATERIAL_TYPE_ID', 1),
+                    ],
                     'api_hosts'   => [
                         'sandbox'    => env('SHIPBOB_SANDBOX_URL', 'https://sandbox-api.shipbob.com'),
                         'production' => env('SHIPBOB_PRODUCTION_URL', 'https://api.shipbob.com'),
@@ -247,6 +271,13 @@ return [
             ],
             // Starting field mappings, see config/default_mappings.php.
             'default_mappings' => 'default_mappings.threepl',
+            // Directions used when another shop type is the one in Global Settings.
+            'sync_modes' => [
+                'product_sync_mode'     => 'erp_to_ecom',
+                'inventory_sync_mode'   => 'ecom_to_erp',
+                'customer_sync_mode'    => 'ecom_to_erp',
+                'sales_order_sync_mode' => 'erp_to_ecom',
+            ],
             'jobs'         => [
                 'push_product'   => \App\Jobs\Ecom\PushProductToEcomJob::class,
                 'push_order'     => \App\Jobs\Ecom\PushOrderToEcomJob::class,

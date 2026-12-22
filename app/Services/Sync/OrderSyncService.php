@@ -38,6 +38,41 @@ class OrderSyncService
      * Sync ERP order/sales_order to ecommerce
      */
     /**
+     * Orders this 3PL account must not receive: another 3PL ships that warehouse,
+     * or the ERP has already delivered it, fully or partly (an account that was
+     * just added or given an earlier start date). Orders this account already has
+     * are left to the normal update handling.
+     */
+    private function skipIfNotForThisAccount(string $erpId, array $erpOrder): void
+    {
+        if (!$this->settings->isFulfillmentProvider()) {
+            return;
+        }
+
+        $context = app(\App\Services\ConnectorAccountContext::class);
+        $sent    = \App\Models\SyncMapping::whereIn('entity_type', ['order', 'sales_order'])
+            ->where('erp_id', $erpId)
+            ->when($context->ecomAccountId(), fn ($q, $id) => $q->where('ecom_account_id', $id))
+            ->when($context->erpAccountId(), fn ($q, $id) => $q->where('erp_account_id', $id))
+            ->whereNotNull('ecom_id')
+            ->exists();
+
+        if ($sent) {
+            return;
+        }
+
+        $reason = app(\App\Services\Ecom\ThreePl\ThreePlOrderRouting::class)->skipReason($erpOrder);
+
+        if ($reason === null && in_array($erpOrder['delivery_status'] ?? '', ['full', 'partial'], true)) {
+            $reason = 'Already delivered in the ERP (fully or partly), so it was not sent to the 3PL.';
+        }
+
+        if ($reason !== null) {
+            throw new \App\Services\Ecom\OrderSkippedException($reason);
+        }
+    }
+
+    /**
      * Load a full ERP order with enriched order lines ready for field mapping.
      */
     public function prepareErpOrderForSync(int|string $erpId, ?array $fallback = null): array
@@ -68,6 +103,8 @@ class OrderSyncService
 
         $erpId    = (string) ($erpOrder['id'] ?? '');
         $erpOrder = $this->prepareErpOrderForSync($erpId, $erpOrder);
+
+        $this->skipIfNotForThisAccount($erpId, $erpOrder);
 
         try {
             $result = $this->universalSync->syncFromErpToEcom(

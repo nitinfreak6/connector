@@ -309,6 +309,16 @@ class OdooService
 
         if ($response->faultCode()) {
             $faultString = $response->faultString();
+
+            // Odoo's XML-RPC cannot send None back (stock.picking.do_unreserve returns
+            // it). The fault is raised while writing the answer, after the method has
+            // run and been saved, so this is a successful call with no result.
+            if (str_contains($faultString, 'cannot marshal None')) {
+                $this->recordWireCall($model, $method, $args, $kwargs, null);
+
+                return null;
+            }
+
             $fullMessage = "Odoo {$model}.{$method} failed: " . $faultString;
 
             Log::warning('OdooService RPC fault', [
@@ -325,9 +335,27 @@ class OdooService
         }
 
         $result = $this->encoder->decode($response->value());
+
+        if (in_array($method, ['read', 'search_read'], true) && is_array($result)) {
+            $result = array_map(fn ($row) => is_array($row) ? $this->plainBinaryFields($row) : $row, $result);
+        }
+
         $this->recordWireCall($model, $method, $args, $kwargs, $result);
 
         return $result;
+    }
+
+    /**
+     * Odoo 20 sends a picture or file field as {content, size}; older versions send
+     * the base64 text itself. The connector works with the text.
+     */
+    private function plainBinaryFields(array $row): array
+    {
+        return array_map(
+            fn ($value) => is_array($value) && count($value) === 2 && isset($value['content'], $value['size'])
+                ? $value['content'] : $value,
+            $row
+        );
     }
 
     /** @return array<int, array<string, mixed>> */

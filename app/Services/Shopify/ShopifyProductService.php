@@ -322,7 +322,17 @@ class ShopifyProductService
 		$product = $data['productCreate']['product'];
 		$productId = $this->fromGid($product['id']);
 
-		$this->syncVariants($product['id'], $productData['variants'] ?? [], $productData['options'] ?? []);
+		// A half-made product would stay in the store and the retry would make a second one.
+		try {
+			$this->syncVariants($product['id'], $productData['variants'] ?? [], $productData['options'] ?? []);
+		} catch (\Throwable $e) {
+			try {
+				$this->delete($productId);
+			} catch (\Throwable $cleanup) {
+				Log::warning("Shopify product #{$productId} was left incomplete: " . $cleanup->getMessage());
+			}
+			throw $e;
+		}
 
 		return $this->normalizeProduct($product);
 
@@ -338,6 +348,18 @@ class ShopifyProductService
             includeProductOptions: false,
             productGid: $shopifyProductId
         );
+
+        // productUpdate adds pictures, it does not replace them: send one only to a
+        // product that has none, or every edit would add another copy.
+        if (isset($variables['media'])) {
+            $has = $this->graphql->query(
+                'query($id: ID!) { product(id: $id) { media(first: 1) { edges { node { id } } } } }',
+                ['id' => $variables['product']['id']]
+            );
+            if (!empty($has['product']['media']['edges'])) {
+                unset($variables['media']);
+            }
+        }
 
 		$query = $this->productUpdateMutation();
 		$this->recordWire('productUpdate', $query, $variables);

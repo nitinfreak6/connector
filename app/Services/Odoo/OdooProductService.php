@@ -43,7 +43,11 @@ class OdooProductService
      */
     private function variantFields(): array
     {
-        return $this->modelFetchFields('product.product', self::VARIANT_REQUIRED);
+        // The list of fields leaves out many2many ones, but sizes and colours need this one.
+        return array_values(array_unique(array_merge(
+            $this->modelFetchFields('product.product', self::VARIANT_REQUIRED),
+            ['product_template_attribute_value_ids']
+        )));
     }
 
     /** @param  list<string>  $fallback */

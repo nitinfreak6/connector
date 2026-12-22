@@ -125,6 +125,17 @@ class PushProductToEcomJob implements ShouldQueue
 
             Log::info("PushProductToEcomJob [{$ecom->driverName()}]: synced #{$this->erpId} → {$ecomProductId}");
 
+        } catch (\App\Services\Ecom\ProductChangeNotSentException $e) {
+            // Sent as far as it can be: keep the note on this store's row and do not retry.
+            $cache->markEcomSent($this->erpId, $e->productId);
+            SyncMapping::where('entity_type', 'product')
+                ->where('erp_id', (string) $this->erpId)
+                ->where('ecom_account_id', $ctx->ecomAccountId())
+                ->where('erp_account_id', $ctx->erpAccountId())
+                ->update(['sync_message' => $e->getMessage()]);
+            $log->markFailed($e->getMessage());
+            Log::info("PushProductToEcomJob [{$ecom->driverName()}]: #{$this->erpId} not updated — " . $e->getMessage());
+
         } catch (\Throwable $e) {
             // Capture whatever was recorded before the exception so the
             // product detail page shows the real GraphQL payload, not the

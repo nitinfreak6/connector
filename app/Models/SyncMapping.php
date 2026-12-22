@@ -483,6 +483,15 @@ class SyncMapping extends Model
         string $direction = 'erp_to_ecom',
         ?int $erpAccountId = null,
     ): void {
+        $ctx = app(\App\Services\ConnectorAccountContext::class);
+
+        // A store + ERP pair already chosen by the caller stays. Another store can have a
+        // row for the same product, and switching to it would send the product there.
+        if ($ctx->ecomAccountId() && $ctx->erpAccountId()
+            && (!$erpAccountId || (int) $ctx->erpAccountId() === $erpAccountId)) {
+            return;
+        }
+
         if ($erpAccountId) {
             app(\App\Services\ConnectorAccountContext::class)
                 ->setErpAccount(ErpAccount::find($erpAccountId));
@@ -708,12 +717,25 @@ class SyncMapping extends Model
             $query->where(function ($q) use ($ecomId) {
                 $q->where('ecom_account_id', $ecomId)->orWhereNull('ecom_account_id');
             });
+        } elseif ($erpId) {
+            self::scopeToShopType($query);
         }
 
         if ($erpId) {
             $query->where(function ($q) use ($erpId) {
                 $q->where('erp_account_id', $erpId)->orWhereNull('erp_account_id');
             });
+        }
+    }
+
+    /** With no store selected, leave the other shop types' records alone. */
+    public static function scopeToShopType($query): void
+    {
+        $others = EcomAccount::where('driver', '!=', app(\App\Services\SettingsService::class)->ecomDriver())
+            ->pluck('id');
+
+        if ($others->isNotEmpty()) {
+            $query->where(fn ($q) => $q->whereNull('ecom_account_id')->orWhereNotIn('ecom_account_id', $others));
         }
     }
 
@@ -725,6 +747,8 @@ class SyncMapping extends Model
 
         if ($ecomId) {
             $query->where('ecom_account_id', $ecomId);
+        } else {
+            self::scopeToShopType($query);
         }
 
         if ($erpId) {

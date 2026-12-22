@@ -39,7 +39,7 @@
 </div>
 @endif
 
-<form method="POST"
+<form method="POST" data-lock-submit
       action="{{ isset($account) ? route('dashboard.settings.ecom.accounts.update', $account) : route('dashboard.settings.ecom.accounts.store') }}"
       class="bg-white rounded-xl border border-gray-200 shadow-sm p-6 max-w-2xl space-y-4">
     @csrf
@@ -111,6 +111,23 @@
                class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2">
         <p class="text-xs text-gray-400 mt-1">{{ $erpDisplayName }} orders dated before this day are never sent to the warehouse.</p>
     </div>
+
+    @foreach(app(\App\Services\Ecom\ThreePl\ThreePlOrderRouting::class)->formOptions($account ?? null) as $route)
+    <div>
+        <label class="block text-sm font-medium text-gray-700 mb-1">Orders from warehouse <span class="text-gray-400 font-normal">({{ $route['erp']->displayLabel() }})</span></label>
+        @if($route['error'])
+        <p class="text-xs text-amber-700">{{ $route['error'] }}</p>
+        @else
+        <select name="order_warehouse[{{ $route['erp']->id }}]" class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2">
+            <option value="">All warehouses not taken by another 3PL account</option>
+            @foreach($route['warehouses'] as $warehouse)
+            <option value="{{ $warehouse['id'] }}" @selected(old('order_warehouse.' . $route['erp']->id, $route['selected']) === $warehouse['id'])>{{ $warehouse['name'] }}</option>
+            @endforeach
+        </select>
+        <p class="text-xs text-gray-400 mt-1">Only needed with more than one 3PL: choose the {{ $erpDisplayName }} warehouse whose orders this one ships. Its stock is then written into that warehouse.</p>
+        @endif
+    </div>
+    @endforeach
 
     <div class="flex gap-6 pt-2">
         <label class="flex items-center gap-2 text-sm text-gray-700">

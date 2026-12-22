@@ -12,6 +12,8 @@ use App\Services\Ecom\EcomAccountHandler;
 use App\Services\Erp\ErpInterface;
 use App\Services\SettingsService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class EcomAccountsController extends Controller
 {
@@ -47,6 +49,7 @@ class EcomAccountsController extends Controller
     public function store(Request $request)
     {
         $data = $this->validated($request);
+        $this->rejectDuplicate($data);
 
         if ($request->boolean('is_default')) {
             $this->clearDefaultFlags();
@@ -54,7 +57,7 @@ class EcomAccountsController extends Controller
 
         $account = EcomAccount::create($data);
 
-        $note = $this->installDefaultMappings($account) . $this->guestNote;
+        $note = $this->installDefaultMappings($account) . $this->afterSave($account) . $this->guestNote;
 
         if ($handler = $this->handler()) {
             return $this->redirectWithConnectionTest($handler, $account, 'created' . $note);
@@ -81,6 +84,7 @@ class EcomAccountsController extends Controller
     public function update(Request $request, EcomAccount $account)
     {
         $data = $this->validated($request, $account);
+        $this->rejectDuplicate($data, $account);
 
         if ($request->boolean('is_default')) {
             $this->clearDefaultFlags();
@@ -88,7 +92,7 @@ class EcomAccountsController extends Controller
 
         $account->update($data);
 
-        $note = $this->installDefaultMappings($account) . $this->guestNote;
+        $note = $this->installDefaultMappings($account) . $this->afterSave($account) . $this->guestNote;
 
         if ($handler = $this->handler()) {
             return $this->redirectWithConnectionTest($handler, $account, 'updated' . $note);
@@ -271,16 +275,77 @@ class EcomAccountsController extends Controller
         return array_merge($data, $handler->attributes($data));
     }
 
+    /** Extra settings a driver saves with the account (its handler's optional afterSave()). */
+    private function afterSave(EcomAccount $account): string
+    {
+        $handler = $this->handler();
+
+        return $handler && method_exists($handler, 'afterSave') ? $handler->afterSave($account) : '';
+    }
+
     /** Starting field mappings for this account; returns a note for the message. */
     private function installDefaultMappings(EcomAccount $account): string
     {
-        $created = app(DefaultFieldMappings::class)->installFor($account);
+        $mappings = app(DefaultFieldMappings::class);
+        $erpName  = $this->settings->erpDisplayName();
 
-        return match (true) {
-            $created === null => ' (add an ' . $this->settings->erpDisplayName() . ' account and save again to create field mappings)',
+        try {
+            $created = $mappings->installFor($account);
+        } catch (\Throwable $e) {
+            Log::warning("Default mappings for account #{$account->id} failed: " . $e->getMessage());
+
+            return ' (field mappings could not be created; save again later)';
+        }
+
+        $note = match (true) {
+            $created === null => " (add an {$erpName} account and save again to create field mappings)",
             $created > 0      => " with {$created} default field mappings",
             default           => '',
         };
+
+        return $mappings->warning === null
+            ? $note
+            : "{$note} ({$erpName} did not answer, so the warehouse is not mapped yet: save again when it works)";
+    }
+
+    /**
+     * One account per name and per connection. Editing is only checked for what
+     * changes, so accounts that were already doubled can still be edited.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function rejectDuplicate(array $data, ?EcomAccount $existing = null): void
+    {
+        $others = EcomAccount::where('driver', $data['driver'])
+            ->when($existing, fn ($q) => $q->whereKeyNot($existing->id))
+            ->get();
+
+        $name = mb_strtolower(trim((string) $data['name']));
+        if (($existing === null || mb_strtolower(trim($existing->name)) !== $name)
+            && $others->contains(fn (EcomAccount $a) => mb_strtolower(trim($a->name)) === $name)) {
+            throw ValidationException::withMessages(['name' => 'An account with this name already exists.']);
+        }
+
+        $token   = $data['access_token'] ?? $existing?->decryptedAccessToken();
+        $changed = $existing === null
+            || (string) ($data['shop'] ?? '') !== (string) $existing->shop
+            || (isset($data['provider']) && $data['provider'] !== (string) $existing->provider && $existing->provider !== null)
+            || isset($data['access_token']);
+
+        if (!$changed) {
+            return;
+        }
+
+        $handler = $this->handler();
+        $same    = $others->first(fn (EcomAccount $a) => $handler
+            ? $handler->sameConnection($a, $data, $token)
+            : $a->shop === ($data['shop'] ?? '') && $token !== null && $a->decryptedAccessToken() === $token);
+
+        if ($same) {
+            throw ValidationException::withMessages([
+                'name' => "This connection is already saved as \"{$same->name}\". Edit that account instead.",
+            ]);
+        }
     }
 
     /** Saving is kept even when the test fails, so the token can be corrected. */

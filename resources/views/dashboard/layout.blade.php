@@ -29,6 +29,21 @@
             </div>
         </div>
 
+        @if(count($shopTypes ?? []) > 1)
+        <form method="POST" action="{{ route('dashboard.shop-type') }}" class="px-3 pt-3">
+            @csrf
+            <div class="text-indigo-300 text-xs mb-1 px-1">Showing</div>
+            <div class="flex gap-1">
+                @foreach($shopTypes as $slug => $label)
+                <button type="submit" name="shop_type" value="{{ $slug }}"
+                        class="flex-1 text-xs rounded-lg px-2 py-1.5 {{ $slug === $viewedShopType ? 'bg-indigo-500 text-white font-semibold' : 'bg-indigo-800 text-indigo-200 hover:bg-indigo-700' }}">
+                    {{ $label }}
+                </button>
+                @endforeach
+            </div>
+        </form>
+        @endif
+
         {{-- Navigation --}}
         <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
 
@@ -336,6 +351,37 @@
 </div>
 
 @stack('scripts')
+<script>
+// Forms marked data-lock-submit are sent once: the button locks and says "Saving…".
+(function () {
+    document.addEventListener('submit', function (e) {
+        const form = e.target;
+        if (!form.matches('form[data-lock-submit]')) return;
+        if (form.dataset.sending) { e.preventDefault(); return; }
+        if (e.defaultPrevented) return;
+        form.dataset.sending = '1';
+        const button = e.submitter || form.querySelector('[type=submit]');
+        if (!button) return;
+        button.dataset.label = button.textContent;
+        setTimeout(function () {
+            button.disabled = true;
+            button.textContent = 'Saving… please wait';
+            button.classList.add('opacity-60', 'cursor-wait');
+        }, 0);
+    });
+    // Coming back with the Back button must give a usable form again.
+    window.addEventListener('pageshow', function () {
+        document.querySelectorAll('form[data-sending]').forEach(function (form) {
+            delete form.dataset.sending;
+            form.querySelectorAll('[type=submit][data-label]').forEach(function (button) {
+                button.disabled = false;
+                button.textContent = button.dataset.label;
+                button.classList.remove('opacity-60', 'cursor-wait');
+            });
+        });
+    });
+})();
+</script>
 <script>
 window.syncListing = {
     async runAction(ctx, key, url, options = {}) {

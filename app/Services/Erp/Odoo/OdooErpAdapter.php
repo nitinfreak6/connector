@@ -265,17 +265,39 @@ class OdooErpAdapter implements ErpInterface
         return $id !== null && $id > 0 ? $id : null;
     }
 
+    /** @return list<array{id: string, name: string, stock_location_id: ?int}> */
+    public function warehouses(): array
+    {
+        $rows = app(\App\Services\Odoo\OdooService::class)
+            ->searchRead('stock.warehouse', [], ['name', 'lot_stock_id'], ['order' => 'id asc']);
+        $normalizer = app(\App\Services\Odoo\OdooFieldNormalizer::class);
+
+        return array_map(fn (array $row) => [
+            'id'                => (string) $row['id'],
+            'name'              => (string) $row['name'],
+            'stock_location_id' => $normalizer->extractMany2OneId($row['lot_stock_id'] ?? null),
+        ], $rows);
+    }
+
+    /** The warehouse a sales order ships from. */
+    public function orderWarehouseId(array $order): ?string
+    {
+        $id = app(\App\Services\Odoo\OdooFieldNormalizer::class)->extractMany2OneId($order['warehouse_id'] ?? null);
+
+        return $id ? (string) $id : null;
+    }
+
     /**
-     * An internal stock location of its own, named $name, directly under the main
-     * stock location (created when missing). The 3PL's stock is written there, so
-     * it never overwrites what the ERP holds in its main location, while Odoo
-     * still counts it in the warehouse total and can deliver from it.
+     * An internal stock location of its own, named $name, directly under the given
+     * stock location, by default the main one (created when missing). The 3PL's
+     * stock is written there, so it never overwrites what the ERP holds there,
+     * while Odoo still counts it in the warehouse total and can deliver from it.
      * Null when the ERP has no warehouse.
      */
-    public function ensureStockLocation(string $name): ?int
+    public function ensureStockLocation(string $name, ?int $parent = null): ?int
     {
-        $parent = $this->mainStockLocationId();
-        $name   = trim($name);
+        $parent ??= $this->mainStockLocationId();
+        $name     = trim($name);
         if ($parent === null || $name === '') {
             return null;
         }
@@ -1428,6 +1450,32 @@ class OdooErpAdapter implements ErpInterface
     private function looksLikeMany2OneFieldName(string $field): bool
     {
         return str_ends_with($field, '_id') && !str_ends_with($field, '_ids');
+    }
+
+    /** The variant's picture (base64), which Odoo fills from the template when the variant has none. */
+    /**
+     * @param  list<string>  $fields  picture fields of the product
+     * @return array<string, string>  only those that hold a picture
+     */
+    public function getTemplatePictures(int|string $templateId, array $fields): array
+    {
+        $row = app(\App\Services\Odoo\OdooService::class)->read('product.template', [(int) $templateId], $fields)[0] ?? [];
+
+        return array_filter(
+            array_intersect_key($row, array_flip($fields)),
+            fn ($picture) => is_string($picture) && $picture !== ''
+        );
+    }
+
+    public function getProductImageBySku(string $sku): ?string
+    {
+        $row = app(\App\Services\Odoo\OdooService::class)->searchRead(
+            'product.product', [['default_code', '=', $sku]], ['image_1024'], ['limit' => 1]
+        )[0] ?? null;
+
+        $image = $row['image_1024'] ?? false;
+
+        return is_string($image) && $image !== '' ? $image : null;
     }
 
     // ── Normalisation ────────────────────────────────────────────────────

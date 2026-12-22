@@ -144,10 +144,30 @@ class SettingsService
      */
     public function ecomDisplayName(): string
     {
-        return $this->get('ecom_display_name')
+        // The custom names are for the Global Settings shop type only.
+        $isPrimary = $this->ecomDriver() === $this->primaryEcomDriver();
+
+        return ($isPrimary ? $this->get('ecom_display_name') : null)
             ?: $this->driverLabel('ecom', $this->ecomDriver())
-            ?: $this->get('shopify_display_name')
+            ?: ($isPrimary ? $this->get('shopify_display_name') : null)
             ?: 'Ecommerce';
+    }
+
+    /**
+     * A sync direction for the current shop type. Global Settings speaks for its
+     * own shop type; the others use their saved choice, else their driver's default.
+     */
+    public function storedSyncMode(string $key, ?string $driver = null): ?string
+    {
+        $driver ??= $this->ecomDriver();
+
+        if ($driver === $this->primaryEcomDriver()) {
+            return $this->get($key);
+        }
+
+        return $this->get("{$driver}.{$key}")
+            ?: config("connectors.ecom.{$driver}.sync_modes.{$key}")
+            ?: $this->get($key);
     }
 
     // FIX #2: amazonDisplayName() REMOVED — was a hardcoded channel name.
@@ -171,7 +191,20 @@ class SettingsService
 
     // ── E-commerce driver ──────────────────────────────────────────────
 
+    /**
+     * Shop type of what is being worked on: the selected account's, else the one
+     * the run or screen is on, else the one from Global Settings.
+     */
     public function ecomDriver(): string
+    {
+        $context = app(ConnectorAccountContext::class);
+        $driver  = trim((string) ($context->ecomAccount()?->driver ?: $context->ecomDriverScope()));
+
+        return $driver !== '' ? strtolower($driver) : $this->primaryEcomDriver();
+    }
+
+    /** The shop type chosen in Global Settings. Its sync directions are the Global Settings ones. */
+    public function primaryEcomDriver(): string
     {
         $value = trim((string) ($this->get('ecom_driver') ?? ''));
 
@@ -377,24 +410,24 @@ class SettingsService
 
     public function productSyncMode(): string
     {
-        return $this->normalizeSyncMode($this->get('product_sync_mode'));
+        return $this->normalizeSyncMode($this->storedSyncMode('product_sync_mode'));
     }
 
     public function customerSyncMode(): string
     {
-        return $this->normalizeSyncMode($this->get('customer_sync_mode'));
+        return $this->normalizeSyncMode($this->storedSyncMode('customer_sync_mode'));
     }
 
     public function salesOrderSyncMode(): string
     {
-        return $this->normalizeSyncMode($this->get('sales_order_sync_mode'));
+        return $this->normalizeSyncMode($this->storedSyncMode('sales_order_sync_mode'));
     }
 
     public function inventorySyncMode(): string
     {
-        $stored = $this->get('inventory_sync_mode');
+        $stored = $this->storedSyncMode('inventory_sync_mode');
 
-        return $this->normalizeSyncMode($stored !== null && $stored !== '' ? $stored : $this->get('product_sync_mode'));
+        return $this->normalizeSyncMode($stored !== null && $stored !== '' ? $stored : $this->storedSyncMode('product_sync_mode'));
     }
 
     /** Sync mode for field-config UI and entity-specific flows. */

@@ -90,6 +90,9 @@ class SettingsController extends Controller
         $inputs = $request->except(['_token', '_method', '_settings_context']);
         $context = $request->input('_settings_context', 'global');
 
+        $otherModes = (array) ($inputs['other_sync_modes'] ?? []);
+        unset($inputs['other_sync_modes']);
+
         if ($context === 'global' && array_key_exists('erp_driver', $inputs)) {
             $slug = strtolower(trim((string) $inputs['erp_driver']));
 
@@ -128,6 +131,10 @@ class SettingsController extends Controller
                     $inputs[$key] = $this->normalizeToggle($inputs[$key]);
                 }
             }
+        }
+
+        if ($context === 'global') {
+            $inputs = $this->keepDirectionsPerShopType($inputs, $otherModes);
         }
 
         if ($context === 'ecom') {
@@ -185,7 +192,71 @@ class SettingsController extends Controller
 
         Cache::forget('connector_settings_all');
 
+        if ($context === 'global') {
+            $request->session()->forget(\App\Http\Middleware\UseViewedShopType::SESSION_KEY);
+        }
+
         return $this->redirectAfterUpdate($request);
+    }
+
+    /**
+     * Save the other shop types' directions. When the Global Settings shop type
+     * changes, each type keeps its own: the old one's are filed under its name
+     * and the new one's become the Global Settings ones.
+     *
+     * @param  array<string, mixed>  $inputs
+     * @param  array<string, array<string, string>>  $otherModes
+     * @return array<string, mixed>
+     */
+    private function keepDirectionsPerShopType(array $inputs, array $otherModes): array
+    {
+        $old = $this->settings->primaryEcomDriver();
+        $new = (string) ($inputs['ecom_driver'] ?? $old);
+
+        foreach ($otherModes as $driver => $modes) {
+            if (!$this->registry->hasAdapter((string) $driver)) {
+                continue;
+            }
+
+            foreach (array_intersect_key((array) $modes, array_flip(self::SYNC_MODE_KEYS)) as $key => $value) {
+                $this->saveShopTypeMode((string) $driver, $key, (string) $value);
+            }
+        }
+
+        $this->settings->clearCache();
+
+        if ($new === $old) {
+            return $inputs;
+        }
+
+        foreach (self::SYNC_MODE_KEYS as $key) {
+            $incoming = $this->settings->storedSyncMode($key, $new);
+            $this->saveShopTypeMode($old, $key, (string) ($inputs[$key] ?? $this->settings->get($key)));
+
+            if ($incoming !== null) {
+                $inputs[$key] = $incoming;
+            }
+        }
+
+        return $inputs;
+    }
+
+    private function saveShopTypeMode(string $driver, string $key, string $value): void
+    {
+        if ($value === '') {
+            return;
+        }
+
+        ConnectorSetting::updateOrCreate(
+            ['key' => "{$driver}.{$key}"],
+            [
+                'group'     => 'sync_direction',
+                'label'     => ucfirst($driver) . ' ' . str_replace('_', ' ', $key),
+                'value'     => $this->settings->normalizeSyncMode($value),
+                'is_secret' => false,
+                'is_active' => true,
+            ]
+        );
     }
 
     private function normalizeToggle(mixed $value): string

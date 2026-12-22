@@ -6,9 +6,12 @@ use App\Models\EcomAccount;
 use App\Models\SyncMapping;
 use App\Services\ConnectorAccountContext;
 use App\Services\Ecom\EcomInterface;
+use App\Services\Erp\ErpInterface;
 use App\Services\FieldMappingService;
+use App\Services\ProductImageStore;
 use App\Services\SettingsService;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /**
@@ -63,7 +66,53 @@ class ThreePlEcomAdapter implements EcomInterface
 
     public function createProduct(array $payload): array
     {
-        return $this->provider()->createProduct($this->productBody($payload));
+        $product = $this->productBody($payload);
+
+        if ($this->provider()->acceptsProductImages()) {
+            $product['variants'] = $this->withImages($product['variants']);
+        }
+
+        return $this->provider()->createProduct($product);
+    }
+
+    /**
+     * Each variant with the public address of its ERP image. A missing image never
+     * stops the product from being created.
+     *
+     * @param  list<array<string, mixed>>  $variants
+     * @return list<array<string, mixed>>
+     */
+    private function withImages(array $variants): array
+    {
+        if (!config('connectors.ecom.3pl.product_images') || !self::isPublicAddress(url('/'))) {
+            return $variants;
+        }
+
+        $erp = app(ErpInterface::class);
+
+        if (!method_exists($erp, 'getProductImageBySku')) {
+            return $variants;
+        }
+
+        foreach ($variants as &$variant) {
+            try {
+                $address = app(ProductImageStore::class)->publish($erp->getProductImageBySku($variant['sku']));
+
+                if ($address !== null) {
+                    $variant['image_url'] = $address;
+                }
+            } catch (\Throwable $e) {
+                Log::warning("3PL product {$variant['sku']}: image not sent: " . $e->getMessage());
+            }
+        }
+
+        return $variants;
+    }
+
+    /** An https address that systems on the internet can reach. */
+    public static function isPublicAddress(string $url): bool
+    {
+        return str_starts_with($url, 'https://') && !preg_match('#^https://(localhost|127\.|\[::1\])#', $url);
     }
 
     public function updateProduct(string|int $id, array $payload): array
@@ -119,8 +168,9 @@ class ThreePlEcomAdapter implements EcomInterface
 
         $productId = $mapping?->ecom_driver === $this->driverName() ? (string) ($mapping->ecom_id ?? '') : '';
 
-        // Avoid a duplicate when the SKU already exists in the 3PL.
-        if ($productId === '') {
+        // Avoid a duplicate when the SKU already exists in the 3PL. A 3PL that cannot
+        // change products goes through createProduct(), which adds only the missing SKUs.
+        if ($productId === '' && $this->provider()->canUpdateProducts()) {
             $productId = $this->provider()->findProductIdBySkus(array_column($body['variants'], 'sku'));
         }
 
@@ -186,6 +236,11 @@ class ThreePlEcomAdapter implements EcomInterface
     public function orderOutcome(string|int $id): ?string
     {
         return $this->provider()->orderOutcome((string) $id);
+    }
+
+    public function orderProblem(string|int $id): ?string
+    {
+        return $this->provider()->orderProblem((string) $id);
     }
 
     // ── Inventory ─────────────────────────────────────────────────────────
@@ -257,7 +312,7 @@ class ThreePlEcomAdapter implements EcomInterface
         $url     = self::webhookUrl($account->id);
 
         // 3PLs only call https addresses that are reachable from the internet.
-        if (!str_starts_with($url, 'https://') || preg_match('#^https://(localhost|127\.|\[::1\])#', $url)) {
+        if (!self::isPublicAddress($url)) {
             throw new RuntimeException("The 3PL can only call a public https address, not {$url}. Set APP_URL to the live address.");
         }
 
@@ -538,7 +593,22 @@ class ThreePlEcomAdapter implements EcomInterface
             throw new RuntimeException('Product name is missing. Map the ERP product name to "name".');
         }
 
-        return ['name' => $name, 'variants' => $variants];
+        // Sizes, colours and so on need names of their own: the warehouse picks by
+        // name, and ShipBob refuses variants that share one.
+        if (count($variants) > 1) {
+            $counts = array_count_values(array_column($variants, 'name'));
+            foreach ($variants as &$variant) {
+                if ($variant['name'] === $name || $counts[$variant['name']] > 1) {
+                    $variant['name'] .= " - {$variant['sku']}";
+                }
+            }
+            unset($variant);
+        }
+
+        // Optional; a provider that has no category by name drops it.
+        $category = trim((string) (is_scalar($template['category'] ?? null) ? $template['category'] : ''));
+
+        return ['name' => $name, 'variants' => $variants] + ($category === '' ? [] : ['category' => $category]);
     }
 
     /** Turn the field-config output into the 3PL order format. */

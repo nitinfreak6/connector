@@ -57,6 +57,12 @@ class ShopifyAccountHandler implements EcomAccountHandler
         return $attributes;
     }
 
+    /** A store is added once, whichever token or app it uses. */
+    public function sameConnection(EcomAccount $other, array $data, ?string $token): bool
+    {
+        return strcasecmp((string) $other->shop, (string) ($data['shop'] ?? '')) === 0;
+    }
+
     public function test(EcomAccount $account): array
     {
         try {

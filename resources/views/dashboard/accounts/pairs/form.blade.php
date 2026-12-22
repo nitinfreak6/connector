@@ -13,7 +13,7 @@
 </div>
 @endif
 
-<form method="POST"
+<form method="POST" data-lock-submit
       action="{{ isset($pair) ? route('dashboard.settings.pairs.update', $pair) : route('dashboard.settings.pairs.store') }}"
       class="bg-white rounded-xl border border-gray-200 shadow-sm p-6 max-w-2xl space-y-4">
     @csrf

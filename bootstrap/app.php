@@ -14,6 +14,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
             'role' => \App\Http\Middleware\CheckRole::class,
+            'shoptype' => \App\Http\Middleware\UseViewedShopType::class,
 			'feature' => \App\Http\Middleware\CheckFeatureEnabled::class,
         ]);
     })

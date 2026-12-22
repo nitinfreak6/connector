@@ -25,9 +25,25 @@ class ThreePlAccountHandler implements EcomAccountHandler
         ];
     }
 
+    /** Runs after the account and its mappings are saved; returns a note for the message. */
+    public function afterSave(EcomAccount $account): string
+    {
+        $input = request()->validate(['order_warehouse' => 'array', 'order_warehouse.*' => 'nullable|string|max:40']);
+
+        return app(ThreePlOrderRouting::class)->save($account, $input['order_warehouse'] ?? []);
+    }
+
     public function attributes(array $data): array
     {
         return ['api_version' => $this->providers->apiVersion((string) $data['provider'])];
+    }
+
+    /** The same 3PL, environment and token: one 3PL account added twice. */
+    public function sameConnection(EcomAccount $other, array $data, ?string $token): bool
+    {
+        return $this->providers->keyFor($other) === ($data['provider'] ?? '')
+            && $other->shop === ($data['shop'] ?? '')
+            && $token !== null && $other->decryptedAccessToken() === $token;
     }
 
     public function test(EcomAccount $account): array

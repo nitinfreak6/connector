@@ -30,6 +30,9 @@ class ThreePlStatusSync
         'cancelled' => 'Cancelled at the 3PL, so it will not ship. Cancel it here too or send it again.',
     ];
 
+    /** Starts the note of a held order, so it is recognised (and cleared) later. */
+    private const HOLD = 'On hold at the 3PL: ';
+
     public function __construct(
         private readonly SettingsService $settings,
         private readonly ConnectorAccountContext $context,
@@ -72,6 +75,9 @@ class ThreePlStatusSync
         foreach ($mappings as $mapping) {
             try {
                 $outcome = $ecom->orderOutcome((string) $mapping->ecom_id);
+                $problem = $outcome === null && method_exists($ecom, 'orderProblem')
+                    ? $ecom->orderProblem((string) $mapping->ecom_id)
+                    : null;
             } catch (\Throwable $e) {
                 // An order the 3PL does not know (e.g. from an earlier test) is not worth a warning every run.
                 $level = preg_match('/(?<!\d)404(?!\d)|not found/i', $e->getMessage()) ? 'debug' : 'warning';
@@ -80,6 +86,12 @@ class ThreePlStatusSync
             }
 
             if ($outcome === null) {
+                if ($problem !== null) {
+                    $attention[] = "ERP order #{$mapping->erp_id} on hold ({$problem})";
+                    $this->noteHold($erp, $mapping, $problem);
+                } elseif (str_starts_with((string) $mapping->sync_message, self::HOLD)) {
+                    $mapping->update(['sync_message' => null]);
+                }
                 continue;
             }
 
@@ -113,7 +125,9 @@ class ThreePlStatusSync
         }
 
         if (array_sum($counts) === 0) {
-            return ['level' => 'success', 'message' => 'Order status: no order finished since the last check.'];
+            return $attention === []
+                ? ['level' => 'success', 'message' => 'Order status: no order finished since the last check.']
+                : ['level' => 'warning', 'message' => 'Order status: needs attention: ' . implode(', ', $attention) . '.'];
         }
 
         $parts = [];
@@ -128,5 +142,35 @@ class ThreePlStatusSync
             'message' => 'Order status: ' . implode(', ', $parts)
                 . ($attention === [] ? '.' : '. Needs attention: ' . implode(', ', $attention) . '.'),
         ];
+    }
+
+    /** A held order is noted once per reason, on the order and in the ERP. */
+    private function noteHold(ErpInterface $erp, SyncMapping $mapping, string $problem): void
+    {
+        $note = self::HOLD . $problem . '. It will not ship until this is fixed in the 3PL dashboard.';
+
+        if ($mapping->sync_message === $note) {
+            return;
+        }
+
+        $mapping->update(['sync_message' => $note]);
+
+        SyncLog::create([
+            'direction'     => SyncLog::DIRECTION_ECOM_TO_ERP,
+            'entity_type'   => 'order_status',
+            'entity_id'     => (string) $mapping->erp_id,
+            'action'        => 'on_hold',
+            'status'        => SyncLog::STATUS_FAILED,
+            'error_message' => $note,
+            'synced_at'     => now(),
+        ]);
+
+        if (method_exists($erp, 'postOrderNote')) {
+            try {
+                $erp->postOrderNote($mapping->erp_id, $note);
+            } catch (\Throwable $e) {
+                Log::warning("ThreePlStatusSync: note on ERP order {$mapping->erp_id} failed: " . $e->getMessage());
+            }
+        }
     }
 }

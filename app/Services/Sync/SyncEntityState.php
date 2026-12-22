@@ -54,9 +54,13 @@ class SyncEntityState
 
 
 
+    /** How an order can end at a 3PL (set by ThreePlStatusSync). Nothing is left to send. */
+
+    public const ENDED_AT_3PL = ['delivered', 'returned', 'cancelled_at_3pl'];
+
     /** Legacy values treated as sent. */
 
-    public const SYNCED_ALIASES = ['synced', 'posted', 'sent'];
+    public const SYNCED_ALIASES = ['synced', 'posted', 'sent', ...self::ENDED_AT_3PL];
 
 
 
@@ -707,6 +711,11 @@ class SyncEntityState
     {
         if (!$existing || !$existing->ecom_id) {
             return false;
+        }
+
+        // Delivered, returned or cancelled at the 3PL: whatever changed the order, there is nothing to send.
+        if (in_array($existing->ecom_status, self::ENDED_AT_3PL, true)) {
+            return true;
         }
 
         $display = self::normalizeDisplayStatus($existing->ecom_status ?? '');

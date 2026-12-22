@@ -27,6 +27,8 @@ class ChannelMapping extends Model
 
     // ── Type constants ──────────────────────────────────────────────────
     const TYPE_WAREHOUSE        = 'warehouse';
+    /** The ERP warehouse whose orders a 3PL account ships (set on the account screen). */
+    const TYPE_ORDER_WAREHOUSE  = 'order_warehouse';
     const TYPE_SHIPPING         = 'shipping';
     const TYPE_CATEGORY         = 'category';
     const TYPE_PRICELIST        = 'pricelist';

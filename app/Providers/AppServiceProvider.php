@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Support\Facades\Queue;
 use App\Models\EntityDefinition;
 use App\Models\EcomAccount;
 use App\Models\ErpAccount;
@@ -69,6 +71,8 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->keepAccountsOnQueuedJobs();
+
         // Share app identity with every view.
         // FIX #5: fallback labels are generic ('ERP', 'Ecommerce') — not 'Odoo'/'Shopify'.
         // FIX #2: amazonDisplayName removed from shared vars — not needed globally.
@@ -78,6 +82,10 @@ class AppServiceProvider extends ServiceProvider
                 $view->with('appName',                $settings->appName());
                 $view->with('erpDisplayName',         $settings->erpDisplayName());
                 $view->with('ecomDisplayName',        $settings->ecomDisplayName());
+                $view->with('viewedShopType',         $settings->ecomDriver());
+                $view->with('shopTypes', collect(app(\App\Services\ConnectorAccountContext::class)->activeEcomDrivers())
+                    ->mapWithKeys(fn ($driver) => [$driver => config("connectors.ecom.{$driver}.label") ?: ucfirst($driver)])
+                    ->all());
                 // Feature flags — used by sidebar to show/hide sections
                 $view->with('featureProducts',        $settings->isProductSyncEnabled());
                 $view->with('featureOrders',          $settings->isSalesOrderSyncEnabled());
@@ -97,6 +105,8 @@ class AppServiceProvider extends ServiceProvider
                 $view->with('appName',                config('app.name', 'Connector'));
                 $view->with('erpDisplayName',         'ERP');
                 $view->with('ecomDisplayName',        'Ecommerce');
+                $view->with('viewedShopType',         '');
+                $view->with('shopTypes',              []);
                 $view->with('featureProducts',        true);
                 $view->with('featureOrders',          true);
                 $view->with('featureInventory',       true);
@@ -108,5 +118,15 @@ class AppServiceProvider extends ServiceProvider
                 $view->with('settingsReadOnly',       true);
             }
         });
+    }
+
+    private function keepAccountsOnQueuedJobs(): void
+    {
+        $context = fn () => $this->app->make(\App\Services\ConnectorAccountContext::class);
+
+        Queue::createPayloadUsing(fn () => ['connector' => $context()->snapshot()]);
+        Queue::before(fn (JobProcessing $event) => $context()->enterJob($event->job->payload()['connector'] ?? []));
+        Queue::after(fn () => $context()->leaveJob());
+        Queue::exceptionOccurred(fn () => $context()->leaveJob());
     }
 }

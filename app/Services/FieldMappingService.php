@@ -299,6 +299,18 @@ namespace App\Services;
                 return [];
             }
 
+            // Pictures are too big to keep in the product cache: read the mapped ones now.
+            $pictures = $configs
+                ->map(fn ($c) => (string) $c->erp_field)
+                ->filter(fn ($field) => str_starts_with($field, 'image_') && !array_key_exists($field, $erpTemplate))
+                ->values()->all();
+            if ($pictures !== []) {
+                $erp = app(\App\Services\Erp\ErpInterface::class);
+                if (method_exists($erp, 'getTemplatePictures')) {
+                    $erpTemplate = array_merge($erpTemplate, $erp->getTemplatePictures($erpTemplate['id'], $pictures));
+                }
+            }
+
             $mappingRoot = $this->erpProductMappingRoot($erpTemplate, $related);
 
             $templateConfigs = $configs->filter(fn ($c) => ($c->scope ?? '') === 'template');
@@ -317,7 +329,14 @@ namespace App\Services;
                     continue;
                 }
 
-                $variantContext = array_merge($variant, ['_attribute_values' => $attributeValues]);
+                // The list holds every value of the product; a variant only has its own.
+                $ownIds    = (array) ($variant['product_template_attribute_value_ids'] ?? []);
+                $ownValues = $ownIds === [] ? $attributeValues : array_values(array_filter(
+                    $attributeValues,
+                    fn ($value) => in_array($value['id'] ?? null, $ownIds)
+                ));
+
+                $variantContext = array_merge($variant, ['_attribute_values' => $ownValues]);
                 $variantPayload = [];
 
                 foreach ($variantConfigs as $config) {
@@ -506,7 +525,7 @@ namespace App\Services;
             $value = $this->shapeEcomOutput($value, $config);
 
             if (!$this->shouldIncludeMappedValue($value) && ($config->default_value ?? '') !== '') {
-                $value = $config->default_value;
+                $value = $this->literalDefaultValue($config) ?? $value;
             }
 
             if (is_array($value) && array_key_exists(1, $value)) {
@@ -2420,7 +2439,7 @@ namespace App\Services;
                     $ecomDriver
                 );
                 if ($value === null || $value === '' || $value === false) {
-                    $value = $config->default_value;
+                    $value = $this->literalDefaultValue($config);
                 }
 
                 return $this->applyLengthConstraints($this->normalizeScalarEcomValue($value, $config), $config);
@@ -2464,7 +2483,7 @@ namespace App\Services;
             );
 
             if ($value === null || $value === '' || $value === false) {
-                $value = $config->default_value;
+                $value = $this->literalDefaultValue($config);
             }
 
             return $this->applyLengthConstraints($this->normalizeScalarEcomValue($value, $config), $config);

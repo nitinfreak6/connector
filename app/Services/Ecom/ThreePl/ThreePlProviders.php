@@ -95,6 +95,14 @@ class ThreePlProviders
 
     private function config(string $key, mixed $default): mixed
     {
-        return config("connectors.ecom.{$this->settings->ecomDriver()}.{$key}", $default);
+        $driver = $this->settings->ecomDriver();
+
+        // Asked from outside a 3PL sync (its webhook, a command): use the 3PL driver.
+        if (config("connectors.ecom.{$driver}.fulfillment_provider") !== true) {
+            $driver = collect((array) config('connectors.ecom'))
+                ->search(fn ($entry) => ($entry['fulfillment_provider'] ?? false) === true) ?: $driver;
+        }
+
+        return config("connectors.ecom.{$driver}.{$key}", $default);
     }
 }

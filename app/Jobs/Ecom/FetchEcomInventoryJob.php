@@ -87,6 +87,14 @@ class FetchEcomInventoryJob implements ShouldQueue
                     'ecom_driver' => $driver,
                 ], 'ecom_to_erp');
 
+                // Each ERP keeps its own copy of the stock: compare with this pair's row, not another ERP's.
+                if (app(\App\Services\ConnectorAccountContext::class)->erpAccountId()) {
+                    $existing = SyncMapping::findForAccountStrict('inventory', [
+                        'ecom_id'     => $inventoryItemId,
+                        'ecom_driver' => $driver,
+                    ]);
+                }
+
                 $productEcomId = $itemToProduct[$inventoryItemId]['ecom_id'] ?? null;
                 $templateErpId = null;
 

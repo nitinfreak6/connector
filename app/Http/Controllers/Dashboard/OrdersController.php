@@ -1134,6 +1134,7 @@ class OrdersController extends Controller
                         ->where('erp_id', $erpId)
                         ->where('erp_driver', $erpDriver)
                         ->when($ctx->erpAccountId(), fn ($q) => $q->where('erp_account_id', $ctx->erpAccountId()))
+                        ->tap(fn ($q) => SyncMapping::scopeToShopType($q))
                         ->update([
                             'last_synced_at'  => now(),
                             'ecom_updated_at' => SyncEntityState::normalizeTimestamp($orderSummary['write_date'] ?? null),
@@ -1381,7 +1382,7 @@ class OrdersController extends Controller
 
             $msg = "{$pushed} order(s) pushed to " . $this->settings->ecomDisplayName() . '.';
             if ($skipped) {
-                $msg .= " {$skipped} skipped (older than the start date).";
+                $msg .= " {$skipped} skipped (see Message column).";
             }
             if ($changesNotSent) {
                 $msg .= " {$changesNotSent} changed after sending; the change was not passed on (see Message column).";

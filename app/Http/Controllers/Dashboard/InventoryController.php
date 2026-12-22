@@ -686,6 +686,8 @@ class InventoryController extends Controller
         $ecomIds = SyncMapping::where('entity_type', 'inventory')
             ->whereIn('last_sync_direction', $this->inventoryLastSyncDirections('ecom_to_erp'))
             ->where('ecom_account_id', $ctx->ecomAccountId())
+            // Only rows not yet given to an ERP: another ERP's row has no stock data for this one.
+            ->whereNull('erp_account_id')
             ->whereNotNull('ecom_id')
             ->pluck('ecom_id')
             ->unique();

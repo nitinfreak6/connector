@@ -93,6 +93,48 @@ class ShopifyFulfillmentService
         );
     }
 
+    /**
+     * Fulfil everything still open on an order, one fulfillment per location.
+     *
+     * @param  array{numbers: list<string>, urls: list<string>, company: ?string}  $tracking
+     * @return list<string> ids of the fulfillments made; empty when nothing was left to fulfil
+     */
+    public function fulfillRemaining(string $orderId, array $tracking, bool $notifyCustomer): array
+    {
+        $mutation = <<<'GQL'
+        mutation fulfillmentCreate($fulfillment: FulfillmentInput!) {
+            fulfillmentCreate(fulfillment: $fulfillment) {
+                fulfillment { id status }
+                userErrors { field message }
+            }
+        }
+        GQL;
+
+        $trackingInfo = array_filter($tracking);
+        $ids          = [];
+
+        foreach ($this->getFulfillmentOrderIds($orderId) as $open) {
+            $input = [
+                'lineItemsByFulfillmentOrder' => [['fulfillmentOrderId' => $open['id']]],
+                'notifyCustomer'              => $notifyCustomer,
+            ];
+            if ($trackingInfo !== []) {
+                $input['trackingInfo'] = $trackingInfo;
+            }
+
+            $data   = $this->graphql->query($mutation, ['fulfillment' => $input]);
+            $errors = $this->graphql->extractUserErrors($data, 'fulfillmentCreate');
+
+            if (!empty($errors)) {
+                throw new \RuntimeException('Shopify fulfillmentCreate errors: ' . implode('; ', $errors));
+            }
+
+            $ids[] = $this->fromGid((string) $data['fulfillmentCreate']['fulfillment']['id']);
+        }
+
+        return $ids;
+    }
+
     /** Resolve Shopify order id → open FulfillmentOrder GID (for field-config fulfillmentOrderId). */
     public function resolveFulfillmentOrderId(string $orderId): ?string
     {

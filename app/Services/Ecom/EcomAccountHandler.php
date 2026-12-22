@@ -26,6 +26,14 @@ interface EcomAccountHandler
     public function attributes(array $data): array;
 
     /**
+     * Whether the posted values would connect to the same place as another account.
+     *
+     * @param  array<string, mixed>  $data   values about to be saved
+     * @param  ?string               $token  the access token that would be saved
+     */
+    public function sameConnection(EcomAccount $other, array $data, ?string $token): bool;
+
+    /**
      * Connection test run after saving.
      *
      * @return array{ok: bool, message: string}

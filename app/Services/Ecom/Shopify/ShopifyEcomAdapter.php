@@ -316,6 +316,12 @@ class ShopifyEcomAdapter implements EcomInterface
 		return $this->fulfillment->create($orderId, $fulfillmentData);
 	}
 
+	/** Mark what is still open on an order as shipped, with its tracking. */
+	public function shipOrder(string|int $orderId, array $tracking, bool $notifyCustomer): array
+	{
+		return $this->fulfillment->fulfillRemaining((string) $orderId, $tracking, $notifyCustomer);
+	}
+
 	public function updateFulfillment(string|int $fulfillmentId, array $updates): void
 	{
 		$this->fulfillment->update($fulfillmentId, $updates);

@@ -8,10 +8,13 @@ use App\Models\EcomAccount;
 use App\Models\EntityDefinition;
 use App\Models\ErpAccount;
 use App\Models\ProductFieldConfig;
+use App\Models\SyncMapping;
 use App\Services\ConnectorAccountContext;
 use App\Services\ConnectorRegistry;
 use App\Services\Erp\ErpInterface;
 use App\Services\SettingsService;
+use App\Services\Sync\SyncEntityState;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Writes a driver's starting field mappings as normal Field Config rows.
@@ -25,6 +28,9 @@ use App\Services\SettingsService;
  */
 class DefaultFieldMappings
 {
+    /** Set when the warehouse could not be mapped because the ERP did not answer. */
+    public ?string $warning = null;
+
     public function __construct(
         private readonly ConnectorRegistry $registry,
         private readonly SettingsService $settings,
@@ -50,7 +56,14 @@ class DefaultFieldMappings
 
         $created = 0;
 
-        $this->installWarehouseMapping($account, $erp);
+        // The account is already saved and the field mappings need no ERP call.
+        $this->warning = null;
+        try {
+            $this->installWarehouseMapping($account, $erp);
+        } catch (\Throwable $e) {
+            $this->warning = $e->getMessage();
+            Log::warning("Warehouse mapping for account #{$account->id} skipped: {$this->warning}");
+        }
 
         foreach ($groups as $group => $rows) {
             [$entityType, $direction] = explode('|', $group);
@@ -110,10 +123,11 @@ class DefaultFieldMappings
 
         $external = (string) app($class)->defaultLocationId();
 
+        // Each ERP the account is paired with needs its own row (location ids differ per database).
         $exists = ChannelMapping::where([
             'type'            => ChannelMapping::TYPE_WAREHOUSE,
             'ecom_account_id' => $account->id,
-        ])->exists();
+        ])->where(fn ($q) => $q->where('erp_account_id', $erp->id)->orWhereNull('erp_account_id'))->exists();
 
         if ($exists || $external === '') {
             return false;
@@ -164,16 +178,38 @@ class DefaultFieldMappings
             return null;
         }
 
+        $old = (string) $mapping->odoo_id;
         $mapping->update(['odoo_id' => (string) $locationId, 'odoo_label' => $label]);
+        $this->resendStock($account, $erp, $old);
 
         return (string) $label;
     }
 
     /**
-     * Where the driver's stock goes in the ERP: its own location under the main
-     * stock location when configured (and the ERP can create one), else the main
-     * stock location. The ERP is read through the account pair's connection; the
-     * current account selection is put back afterwards.
+     * Unchanged stock is normally not written again, so after a location move the
+     * moved account, and any account that shared the old location, write theirs anew.
+     */
+    private function resendStock(EcomAccount $account, ErpAccount $erp, string $oldLocation): void
+    {
+        $sharing = ChannelMapping::where([
+            'type'           => ChannelMapping::TYPE_WAREHOUSE,
+            'erp_account_id' => $erp->id,
+            'odoo_id'        => $oldLocation,
+        ])->pluck('ecom_account_id')->push($account->id);
+
+        SyncMapping::where('entity_type', 'inventory')
+            ->where('erp_account_id', $erp->id)
+            ->whereIn('ecom_account_id', $sharing)
+            ->whereIn('ecom_status', SyncEntityState::SYNCED_ALIASES)
+            ->update(['ecom_status' => SyncEntityState::STATUS_UPDATED]);
+    }
+
+    /**
+     * Where the driver's stock goes in the ERP: its own location under the stock
+     * location of the account's order warehouse (else the main one) when configured
+     * and the ERP can create one, else the main stock location. The ERP is read
+     * through the account pair's connection; the current account selection is put
+     * back afterwards.
      *
      * @return array{0: ?int, 1: ?string} location id and label
      */
@@ -187,7 +223,16 @@ class DefaultFieldMappings
             $erpAdapter = app(ErpInterface::class);
             $own        = trim((string) config("connectors.ecom.{$account->driver}.erp_stock_location", ''));
 
-            $locationId = $own !== '' && method_exists($erpAdapter, 'ensureStockLocation') ? $erpAdapter->ensureStockLocation($own) : null;
+            $warehouse  = ChannelMapping::where([
+                'type'            => ChannelMapping::TYPE_ORDER_WAREHOUSE,
+                'ecom_account_id' => $account->id,
+                'erp_account_id'  => $erp->id,
+            ])->value('odoo_id');
+            $parent     = $warehouse === null || !method_exists($erpAdapter, 'warehouses') ? null
+                : (collect($erpAdapter->warehouses())->firstWhere('id', (string) $warehouse)['stock_location_id'] ?? null);
+
+            $locationId = $own !== '' && method_exists($erpAdapter, 'ensureStockLocation') ? $erpAdapter->ensureStockLocation($own, $parent) : null;
+            $locationId ??= $parent;
             $locationId ??= method_exists($erpAdapter, 'mainStockLocationId') ? $erpAdapter->mainStockLocationId() : null;
             $label      = $locationId === null ? null : (collect($erpAdapter->getMappingOptions(ChannelMapping::TYPE_WAREHOUSE))
                 ->firstWhere('id', (string) $locationId)['label'] ?? (string) $locationId);

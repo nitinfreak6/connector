@@ -27,6 +27,9 @@ Several 3PL accounts can each use a different provider.
    This tests the connection and creates the default field mappings.
 6. Mappings -> Warehouse: saving the account maps "3PL warehouse" to the Odoo stock location `3PL` (created under the main stock location). Change it here if needed.
 7. Test with one product and one order before using Production.
+8. More than one 3PL on the same Odoo: on each 3PL account set "Orders from warehouse" (see Order routing).
+9. For automatic sync, the server needs a cron job that runs `php artisan schedule:run` every minute.
+   The full sync then runs every 5 minutes.
 
 ## Testing without a 3PL account
 
@@ -44,13 +47,45 @@ The fake follows our reading of ShipBob's docs, so real-API behaviour still need
 ## Limits
 
 - An order cannot be edited from here after it is sent. Change it in the 3PL dashboard.
+- Orders are routed to a 3PL by the order's warehouse only, not by country, product or stock level. A 3PL account takes one warehouse per Odoo account.
 - Webhooks (instant updates): WareIQ and ShipBob (API 2026-07 subscriptions); the older ShipBob 1.0/2.0 webhooks are refused (no documented signature).
-- Product weight is not mapped (Odoo uses kg, units on the 3PL side are unconfirmed).
 - Shipping method is the fixed value `Standard`, type `DTC` (edit in Field Config).
 - A delivery with the same product on two lines is not validated automatically.
-- Partial shipments, the `3PL` stock location (and delivering from it) and webhooks are built but **not yet tested against a real Odoo** (the test Odoo trial ended 12 Dec 2026) or a real WareIQ/ShipBob webhook call. Tested: the parcel-by-parcel flow against the fake ShipBob server, the webhook endpoint (WareIQ header and ShipBob signature), and the Odoo calls against a stand-in.
-- Tested against a real test Odoo and the fake ShipBob server only, not ShipBob itself.
+- **Tested end to end (2026-12-22):** a real test Odoo (`saas~20.1`) with the real ShipBob sandbox: products, stock into the `3PL` location, sales order, shipment with tracking, delivery validated from the `3PL` location (with own stock in the main location left untouched), delivered note, and a second run that changes nothing.
+- **Not yet tested:** partial shipments against a real Odoo (tested against the fake ShipBob server only) and a real WareIQ/ShipBob webhook call.
 - Confirm with Jetpack that they use the same API address and token as ShipBob.
+
+## Order routing (more than one 3PL)
+
+Each 3PL account has an "Orders from warehouse" choice per linked Odoo account.
+
+- A warehouse chosen: the account receives that warehouse's orders only, and its `3PL` stock location is under that warehouse.
+- Left at "All warehouses not taken by another 3PL account": it receives every other warehouse's orders. A single 3PL needs no setup.
+- Two active accounts with the same choice both receive the order. Saving an account says so.
+- Orders for another 3PL show as skipped, with the reason. They are sent if the choice changes, unless Odoo has delivered them by then.
+- Changing the choice does not touch orders already sent. Stock already in the old location stays there: clear it in Odoo.
+- A paused (inactive) account keeps its warehouse, so its orders wait. Delete the account to release it.
+- Needs Odoo. Create the warehouses there first.
+
+## Shopify and a 3PL together
+
+Both run from the same `sync:all`. Add the accounts of both and link each to Odoo in Field Config.
+
+- "E-commerce Platform" in Global Settings is the main shop type. Its directions are the cards there.
+- Every other shop type with an active account has its own card below, with a direction per record type.
+  Until saved, Shopify takes orders and customers into Odoo, and a 3PL takes orders from Odoo.
+- The sidebar gets a 3PL / Shopify switch once both have an account. It changes what the screens show, not what syncs.
+- To add the first account of a second shop type: choose it as the platform, save, add the account, then choose the main one again.
+- A store linked to several Odoo accounts sends its orders and customers to one: the Account Pairs choice, else the default account.
+- A Shopify order reaches the 3PL once it is confirmed in Odoo. Then ship it from the 3PL only:
+  fulfilling it in Shopify as well would ship it twice.
+- When the 3PL has shipped the whole order and the shipment is in Odoo, the scheduled sync marks the
+  Shopify order fulfilled with the 3PL's tracking numbers. The Fetch / Post buttons do not do this.
+- If the order is already fulfilled in Shopify, nothing is sent and the order's Message column says so.
+- Shopify does not email the customer. To email them, add `SHOPIFY_NOTIFY_CUSTOMER_ON_SHIPMENT=true` to `.env`.
+- Tested with a Shopify test store and the ShipBob sandbox (one parcel, one location). Not tested: several
+  parcels or Shopify locations.
+- Shopify webhooks, when Shopify is not the main type: `php artisan webhooks:configure --driver=shopify`.
 
 ## Where the 3PL rules live
 
@@ -88,6 +123,12 @@ New:
 - app/Jobs/Inbound/ProcessThreePlWebhookJob.php
 - app/Console/Commands/ThreePlStockLocationCommand.php
 - app/Console/Commands/ThreePlWebhooksCommand.php
+- app/Services/ProductImageStore.php
+- app/Http/Controllers/ProductImageController.php
+- app/Services/Ecom/ThreePl/ThreePlOrderRouting.php
+- app/Services/Ecom/ProductChangeNotSentException.php
+- app/Http/Middleware/UseViewedShopType.php
+- app/Services/Sync/ShopTrackingSync.php
 
 Changed:
 
@@ -96,11 +137,15 @@ Changed:
 - app/Services/ConnectorRegistry.php
 - app/Services/SettingsService.php
 - app/Services/ChannelMappingService.php
+- app/Models/ChannelMapping.php
+- app/Services/ProductCacheService.php
+- app/Jobs/Ecom/PushProductToEcomJob.php
 - app/Services/Sync/OrderSyncService.php
 - app/Services/Sync/ScheduledSyncRunner.php
 - app/Services/Erp/Odoo/OdooErpAdapter.php
 - app/Services/Odoo/OdooDispatchService.php
-- app/Services/Sync/ScheduledSyncRunner.php
+- app/Services/Odoo/OdooService.php
+- app/Services/Sync/SyncEntityState.php
 - app/Services/Sync/ThreePlStatusSync.php
 - app/Services/Ecom/ThreePl/ThreePlProvider.php
 - app/Services/Ecom/ThreePl/Providers/ShipBobProvider.php
@@ -109,10 +154,33 @@ Changed:
 - app/Models/SyncMapping.php
 - routes/api.php
 - app/Jobs/Erp/FetchErpOrdersJob.php
+- app/Jobs/Ecom/FetchEcomInventoryJob.php
+- app/Services/Sync/EntityPairScope.php
+- app/Services/FieldMappingService.php (also used by Shopify)
+- app/Services/Odoo/OdooProductService.php (also used by Shopify)
+- app/Services/Shopify/ShopifyProductService.php
+- app/Services/Shopify/ShopifyFulfillmentService.php
+- app/Services/Ecom/Shopify/ShopifyEcomAdapter.php
+- app/Http/Controllers/Dashboard/InventoryController.php
 - app/Http/Controllers/Dashboard/EcomAccountsController.php
 - app/Http/Controllers/Dashboard/OrdersController.php
 - resources/views/dashboard/accounts/ecom/index.blade.php
 - database/seeders/ConnectorSettingsSeeder.php
+- app/Services/Shopify/ShopifyAccountHandler.php
+- app/Http/Controllers/Dashboard/ErpAccountsController.php
+- resources/views/dashboard/layout.blade.php
+- resources/views/dashboard/accounts/ecom/form.blade.php
+- resources/views/dashboard/accounts/erp/form.blade.php
+- resources/views/dashboard/accounts/pairs/form.blade.php
+- app/Services/ConnectorAccountContext.php
+- app/Providers/AppServiceProvider.php
+- app/Http/Middleware/VerifyEcomWebhook.php
+- app/Http/Controllers/Dashboard/SettingsController.php
+- app/Services/Ecom/ThreePl/ThreePlProviders.php
+- app/Console/Commands/ConfigureWebhooksCommand.php
+- resources/views/dashboard/settings/_sync-directions.blade.php
+- bootstrap/app.php
+- routes/web.php
 
 If you already uploaded `app/Services/Ecom/ThreePl/ThreePlDefaultMappings.php`,
 delete it from the server. It is no longer used.
@@ -212,5 +280,57 @@ Not tested with a real WareIQ or ShipBob call yet; the formats follow their docu
 - **Delivered, returned (RTO) or cancelled at the 3PL:** read on the dispatch run, stored once on the order, and left as a note on the ERP order. Returned and cancelled orders show a warning, because someone has to refund, resend or cancel. WareIQ reports all three. ShipBob reports cancelled and delivered: it has no delivered order status, so an order counts as delivered when it is fulfilled and every shipment has a `delivery_date` (checked on each dispatch run, and at once when an `order.delivered` webhook arrives). ShipBob does not report returns here.
 - **Changed in the ERP after sending:** the 3PL order is not edited (neither WareIQ nor ShipBob is wired for that). The order is marked sent with a note, and counted once as "changed after sending".
 - **Older than the start date:** reported as "skipped", not as a failure, and sent automatically if the start date is moved back.
+- **Already delivered in the ERP** (fully or partly) and never sent to this 3PL: skipped, so it is not shipped twice.
 - **Not done yet:** a webhook API for WareIQ (its docs have none, so the address is entered in its dashboard), and ShipBob returns.
-- **Not tested on the real ShipBob:** creating the subscription (it follows the OpenAPI file of API 2026-07 and is tested against the local fake), and whether ShipBob keeps the secret we send. The code saves the secret ShipBob returns, so it still works if ShipBob generates its own.
+- **Checked on the real ShipBob sandbox (2026-12-22):** connection, product create/read, order create and lookup, packaging preference, creating a receiving order, and creating, listing and removing a webhook subscription.
+- **Also checked there:** shipment, tracking and delivery. **Not yet tested:** a real webhook call (needs a public https address).
+
+## Product details sent to the 3PL
+
+| Detail | ShipBob | WareIQ |
+|---|---|---|
+| Name, SKU, barcode | yes | yes |
+| Weight (ERP field `weight`) | yes, converted to ounces (`SHIPBOB_WEIGHT_FACTOR`, default for kg) | yes, sent as it is (kg) |
+| HSN / HS code | as the customs tariff code | yes |
+| Size (`dimension.*`, not mapped by default) | inches | sent as it is |
+| Price, tax rate | no field | yes |
+| Image | **no API** (upload in the ShipBob dashboard) | yes, when the product is created (see below) |
+
+Accounts that already have Field Config rows keep them: add a `weight` -> `weight` product row there for those.
+
+**Images (WareIQ):** when a product is created, the connector copies its Odoo picture (`image_1024`, found by SKU)
+and gives WareIQ the address `<APP_URL>/api/product-images/<name>` (`THREEPL_PRODUCT_IMAGES=false` turns it off).
+`APP_URL` must be a public **https** address, otherwise no image is sent. Anyone with the exact address can open
+the picture. WareIQ has no product update, so products that already exist there get no image. ERPNext images are
+not read yet. Not confirmed on the real WareIQ (it timed out when tried).
+
+**Category:** WareIQ gets the Odoo category name, on new products only (mapping `categ_id` -> `category`, transform
+`array_second`; add that product row to accounts that already have mappings). ShipBob only takes its own category
+numbers, so none is sent; a category set in the ShipBob dashboard is kept.
+
+**Not sent to either 3PL:** the website "published" flag and archiving. An unpublished product with a
+SKU is still sent, and the connector never removes or deactivates a product at a 3PL.
+
+**Edits in the ERP:** ShipBob products are updated on the next run, but a customs code already at ShipBob is kept.
+WareIQ cannot change a product: the product is marked sent with a note saying so. New sizes or colours are added
+at both. Variants are named "<product> - <SKU>".
+
+## Held orders (ShipBob)
+
+When ShipBob holds an order (status `OnHold` or `Exception`: no stock, no packaging preference, bad address...),
+the order status check reports it with ShipBob's reason, notes it on the order and on the Odoo order, and logs it once
+per reason. The note is removed when ShipBob releases the order. `Unknown sku` there means ShipBob has never
+received stock of that product. WareIQ gives no hold reason.
+
+**When ShipBob counts as shipped:** shipment status `Completed`, or a delivery date on the shipment. On the sandbox
+the simulator's delivery date appears while the status still says `LabeledCreated` / `Processing`. An order placed
+before there was stock stays in `Exception` after receiving; a new order picks the stock up.
+
+## Testing on the ShipBob sandbox
+
+1. Sign up at webstage.shipbob.dev, add ShipBob's test card (Finances -> Payment Methods; orders go on hold without it) and create a token (Integrations -> API Tokens).
+2. Add a 3PL account with environment Sandbox and that token.
+3. An order stays in Exception (`UnknownSku`, `OutOfStock`) until stock is received: create a receiving order (the connector does not create them), then run `/receive-wro` in the Simulations bar at the bottom of the dashboard pages.
+4. Ship and deliver with `/fulfill-order` and the shipment id.
+
+ShipBob holds orders whose products have no packaging preference, so the connector sets one on products that have none (`SHIPBOB_PACKAGING_REQUIREMENT_ID`, `SHIPBOB_PACKAGING_MATERIAL_TYPE_ID`; default 1 = no requirements, 1 = box; 0 = off).

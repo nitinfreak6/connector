@@ -14,6 +14,74 @@
 
 return [
 
+    // Shopify stores. Warehouses are not guessed (a store has several locations):
+    // map them under Mappings -> Warehouse.
+    'shopify' => [
+        'odoo' => [
+            'product|erp_to_ecom' => [
+                ['template', 'name', 'title'],
+                ['template', 'description_sale', 'descriptionHtml', null, 'optional'],
+                ['template', 'categ_id', 'productType', 'array_second', 'optional'],
+                ['template', 'website_meta_keywords', 'tags', null, 'optional'],
+                // Published on the website = active in Shopify, else draft.
+                ['template', 'is_published', 'status', null, 'draft'],
+                ['template', 'image_1920', 'images', null, 'optional'],
+                // Size, colour and so on: option name first, then the variant's value.
+                ['variant', '_attribute_values.0.attribute_id', 'optionValues.0.optionName', 'array_second', 'optional'],
+                ['variant', '_attribute_values.0.name', 'optionValues.0.name', null, 'optional'],
+                ['variant', '_attribute_values.1.attribute_id', 'optionValues.1.optionName', 'array_second', 'optional'],
+                ['variant', '_attribute_values.1.name', 'optionValues.1.name', null, 'optional'],
+                ['variant', '_attribute_values.2.attribute_id', 'optionValues.2.optionName', 'array_second', 'optional'],
+                ['variant', '_attribute_values.2.name', 'optionValues.2.name', null, 'optional'],
+                ['variant', 'default_code', 'inventoryItem.sku'],
+                ['variant', 'lst_price', 'price', null, '0.00'],
+                ['variant', 'barcode', 'barcode', null, 'optional'],
+                ['variant', 'weight', 'inventoryItem.measurement.weight.value', null, '0'],
+                ['variant', null, 'inventoryItem.measurement.weight.unit', null, 'KILOGRAMS', 'custom'],
+            ],
+            'product|ecom_to_erp' => [
+                ['template', 'name', 'title'],
+                ['template', 'description_sale', 'description_html', null, 'optional'],
+                ['variant', 'default_code', 'sku'],
+                ['variant', 'list_price', 'price', null, 'optional'],
+                ['variant', 'barcode', 'barcode', null, 'optional'],
+                ['variant', 'weight', 'weight', null, '0'],
+            ],
+            'customer|ecom_to_erp' => [
+                // Left empty by Shopify, so the full name is built from first and last.
+                ['default', 'name', 'name', null, 'optional'],
+                ['default', 'email', 'email', null, 'optional'],
+                ['default', 'phone', 'phone', null, 'optional'],
+                ['default', 'comment', 'note', null, 'optional'],
+                ['default', 'street', 'addresses.address1', 'optional'],
+                ['default', 'street2', 'addresses.address2', 'optional'],
+                ['default', 'city', 'addresses.city', 'optional'],
+                ['default', 'zip', 'addresses.zip', 'optional'],
+                ['default', 'state_id', 'addresses.provinceCode', 'resolve_state_id:addresses.countryCode', 'optional'],
+                ['default', 'country_code', 'addresses.countryCode', 'optional'],
+            ],
+            'sales_order|ecom_to_erp' => [
+                ['header', 'client_order_ref', 'name'],
+                ['header', 'partner_id', 'email'],
+                ['line', 'product_id', 'lineItems.sku', 'resolve_product_by_sku'],
+                ['line', 'product_uom_qty', 'lineItems.quantity'],
+                ['line', 'price_unit', 'lineItems.originalUnitPriceSet.shopMoney.amount'],
+                ['line', 'name', 'lineItems.title'],
+            ],
+            'inventory|ecom_to_erp' => [
+                ['default', 'product_id', 'sku', 'resolve_product_by_sku'],
+                ['default', 'quantity', 'quantity'],
+                ['default', 'location_id', 'shopify_location_id', 'channel_map:warehouse'],
+            ],
+            'dispatch|ecom_to_erp' => [
+                ['header', 'carrier_tracking_ref', 'trackingInfo.number', null, 'optional'],
+                ['header', 'move_ids', 'fulfillmentLineItems', 'line_container'],
+                ['line', 'product_id', 'fulfillmentLineItems.lineItem.sku', 'resolve_product_by_sku'],
+                ['line', 'quantity', 'fulfillmentLineItems.quantity'],
+            ],
+        ],
+    ],
+
     // 3PL accounts: the connector's standard 3PL format, the same for every
     // provider (ShipBob, ...). Each provider translates it to its own API.
     'threepl' => [
@@ -22,10 +90,13 @@ return [
                 ['template', 'name', 'name'],
                 ['variant', 'default_code', 'sku'],
                 ['variant', 'barcode', 'barcode', null, 'optional'],
+                ['variant', 'weight', 'weight', null, 'optional'],
                 // India: HSN code (India localisation), selling price and tax rate.
                 ['variant', 'l10n_in_hsn_code', 'hsn', null, 'optional'],
                 ['variant', 'lst_price', 'price', null, 'optional'],
                 ['variant', 'tax_rate', 'tax_rate', null, 'optional'],
+                // Kept by 3PLs that take a category by name (WareIQ).
+                ['template', 'categ_id', 'category', 'array_second', 'optional'],
             ],
             'sales_order|erp_to_ecom' => [
                 ['header', 'name', 'reference_id'],

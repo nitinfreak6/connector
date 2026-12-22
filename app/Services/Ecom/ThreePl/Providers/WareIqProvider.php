@@ -99,6 +99,13 @@ class WareIqProvider implements ThreePlProvider
         $firstId = null;
 
         foreach ($product['variants'] as $variant) {
+            // There is no update, so a SKU that is already there is left as it is.
+            $known = $this->findProductIdBySkus([$variant['sku']]);
+            if ($known !== '') {
+                $firstId ??= $known;
+                continue;
+            }
+
             $body = array_filter([
                 'name'   => $variant['name'] ?: $product['name'],
                 'sku'    => $variant['sku'],
@@ -107,6 +114,8 @@ class WareIqProvider implements ThreePlProvider
                 'hsn'      => $variant['hsn'] ?? null,
                 'price'    => $variant['price'] ?? null,
                 'tax_rate' => isset($variant['tax_rate']) ? (string) $variant['tax_rate'] : null,
+                'product_image' => $variant['image_url'] ?? null,
+                'category_name' => $product['category'] ?? null,
             ], fn ($v) => $v !== null && $v !== '');
 
             if (!empty($variant['dimension'])) {
@@ -132,8 +141,12 @@ class WareIqProvider implements ThreePlProvider
 
     public function updateProduct(string $id, array $product): array
     {
-        throw new RuntimeException(
-            "WareIQ product #{$id} already exists and its API has no product update. Edit it in the WareIQ dashboard."
+        // A new size or colour can still be added.
+        $this->createProduct($product);
+
+        throw new \App\Services\Ecom\ProductChangeNotSentException(
+            "Changed in the ERP, but WareIQ's API cannot change a product (#{$id}). Edit it in the WareIQ dashboard if the change matters.",
+            $id
         );
     }
 
@@ -323,6 +336,12 @@ class WareIqProvider implements ThreePlProvider
         return $rows;
     }
 
+    /** WareIQ's order list gives no hold reason. */
+    public function orderProblem(string $id): ?string
+    {
+        return null;
+    }
+
     public function orderOutcome(string $id): ?string
     {
         $status = strtoupper(trim((string) ($this->getOrder($id)['status'] ?? '')));
@@ -377,6 +396,16 @@ class WareIqProvider implements ThreePlProvider
         $name = strtolower((string) config('connectors.ecom.3pl.webhook_header', 'X-Webhook-Token'));
 
         return $secret !== '' && hash_equals($secret, (string) ($headers[$name] ?? ''));
+    }
+
+    public function acceptsProductImages(): bool
+    {
+        return true;
+    }
+
+    public function canUpdateProducts(): bool
+    {
+        return false;
     }
 
     /** The WareIQ docs have no API for webhook subscriptions: the address is entered in its dashboard. */

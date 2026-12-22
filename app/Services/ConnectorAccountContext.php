@@ -15,6 +15,89 @@ class ConnectorAccountContext
 {
     private ?EcomAccount $ecomAccount = null;
     private ?ErpAccount $erpAccount = null;
+    /** Shop type a run or a screen is working on while no account is selected. */
+    private ?string $ecomDriverScope = null;
+
+    public function ecomDriverScope(): ?string
+    {
+        return $this->ecomDriverScope;
+    }
+
+    public function setEcomDriverScope(?string $driver): void
+    {
+        $this->ecomDriverScope = $driver ?: null;
+    }
+
+    public function withEcomDriver(string $driver, callable $callback): mixed
+    {
+        $previous = $this->ecomDriverScope;
+        $this->setEcomDriverScope($driver);
+
+        try {
+            return $callback();
+        } finally {
+            $this->ecomDriverScope = $previous;
+        }
+    }
+
+    /**
+     * Shop types to sync and to offer on screen: the one from Global Settings,
+     * then every other one that has an active account.
+     *
+     * @return list<string>
+     */
+    public function activeEcomDrivers(): array
+    {
+        $registry = app(ConnectorRegistry::class);
+
+        return EcomAccount::active()->distinct()->orderBy('driver')->pluck('driver')
+            ->prepend(app(SettingsService::class)->primaryEcomDriver())
+            ->map(fn ($driver) => strtolower(trim((string) $driver)))
+            ->unique()
+            ->filter(fn (string $driver) => $registry->hasAdapter($driver))
+            ->values()
+            ->all();
+    }
+
+    /** @var list<bool> per running job: did it take over a queued selection */
+    private array $jobRestores = [];
+
+    /**
+     * What a queued job needs to work on the same shop type and accounts.
+     *
+     * @return array<string, mixed>
+     */
+    public function snapshot(): array
+    {
+        return array_filter([
+            'ecom_driver'     => $this->ecomAccount?->driver ?: $this->ecomDriverScope,
+            'ecom_account_id' => $this->ecomAccount?->id,
+            'erp_account_id'  => $this->erpAccount?->id,
+        ]);
+    }
+
+    /** Before a job: a queue worker has nothing selected, so take over what was queued with it. */
+    public function enterJob(array $snapshot): void
+    {
+        $restore = $snapshot !== [] && $this->snapshot() === [];
+        $this->jobRestores[] = $restore;
+
+        if (!$restore) {
+            return;
+        }
+
+        $this->ecomDriverScope = $snapshot['ecom_driver'] ?? null;
+        $this->ecomAccount     = isset($snapshot['ecom_account_id']) ? EcomAccount::find($snapshot['ecom_account_id']) : null;
+        $this->erpAccount      = isset($snapshot['erp_account_id']) ? ErpAccount::find($snapshot['erp_account_id']) : null;
+    }
+
+    public function leaveJob(): void
+    {
+        if (array_pop($this->jobRestores)) {
+            $this->clear();
+            $this->ecomDriverScope = null;
+        }
+    }
 
     public function ecomAccount(): ?EcomAccount
     {

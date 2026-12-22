@@ -1,12 +1,29 @@
 @php
     /** @var \App\Services\SettingsService $ss */
     $ss        = app(\App\Services\SettingsService::class);
+    $context   = app(\App\Services\ConnectorAccountContext::class);
+    $primary   = $ss->primaryEcomDriver();
     $erpLabel  = $ss->erpDisplayName();
-    $ecomLabel = $ss->ecomDisplayName();
-    $productMode   = $ss->productSyncMode();
-    $inventoryMode = $ss->inventorySyncMode();
-    $customerMode  = $ss->customerSyncMode();
-    $salesMode     = $ss->salesOrderSyncMode();
+    [$ecomLabel, $productMode, $inventoryMode, $customerMode, $salesMode] = $context->withEcomDriver($primary, fn () => [
+        $ss->ecomDisplayName(),
+        $ss->productSyncMode(),
+        $ss->inventorySyncMode(),
+        $ss->customerSyncMode(),
+        $ss->salesOrderSyncMode(),
+    ]);
+
+    // Every other connected shop type keeps its own directions.
+    $otherTypes = collect($context->activeEcomDrivers())->reject(fn ($driver) => $driver === $primary)
+        ->map(fn ($driver) => $context->withEcomDriver($driver, fn () => [
+            'driver' => $driver,
+            'label'  => $ss->ecomDisplayName(),
+            'modes'  => [
+                'product_sync_mode'     => ['Products', $ss->productSyncMode()],
+                'inventory_sync_mode'   => ['Inventory', $ss->inventorySyncMode()],
+                'customer_sync_mode'    => ['Customers', $ss->customerSyncMode()],
+                'sales_order_sync_mode' => ['Sales orders', $ss->salesOrderSyncMode()],
+            ],
+        ]));
 @endphp
 
 <div class="dir-grid">
@@ -144,3 +161,23 @@
     </div>
 
 </div>
+
+@foreach($otherTypes as $type)
+<div class="dir-grid">
+    <div class="dir-card">
+        <div class="dir-pill"><span>−</span> {{ $type['label'] }} Sync Direction</div>
+        <div class="dir-body">
+            <p class="text-xs text-gray-500 px-1 pb-2">{{ $type['label'] }} is also connected, so it has its own directions. The On/Off switches above apply to all.</p>
+            @foreach($type['modes'] as $key => [$name, $mode])
+            <div class="dir-row">
+                <div class="dir-label">{{ $name }}</div>
+                <select name="other_sync_modes[{{ $type['driver'] }}][{{ $key }}]" class="text-sm border border-gray-300 rounded-lg px-3 py-2">
+                    <option value="erp_to_ecom" @selected($mode === 'erp_to_ecom')>{{ $erpLabel }} → {{ $type['label'] }}</option>
+                    <option value="ecom_to_erp" @selected($mode === 'ecom_to_erp')>{{ $type['label'] }} → {{ $erpLabel }}</option>
+                </select>
+            </div>
+            @endforeach
+        </div>
+    </div>
+</div>
+@endforeach

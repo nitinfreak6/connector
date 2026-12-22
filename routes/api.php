@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\ProductImageController;
 use App\Http\Controllers\ThreePlWebhookController;
 use App\Http\Controllers\WebhookController;
 use App\Http\Middleware\VerifyEcomWebhook;
@@ -39,3 +40,7 @@ Route::prefix('webhooks/{driver}')
 |--------------------------------------------------------------------------
 */
 Route::get('health', [HealthController::class, 'index']);
+
+// Product images published for systems that take an image by address (WareIQ).
+Route::get('/product-images/{file}', ProductImageController::class)
+    ->where('file', '[a-f0-9]{64}\.(png|jpg|gif|webp)');

@@ -201,7 +201,20 @@ class ProductCacheService
             $updatePayload['erp_account_id'] = (int) $erpAccountId;
         }
 
+        $previousWrite = $existing?->raw_data['template']['write_date'] ?? null;
+
         $cache = ProductCache::updateOrCreate($lookup, $updatePayload);
+
+        // A change in the ERP has to reach every store that already has the product:
+        // each store has its own row, which would otherwise stay "sent".
+        if ($erpAccountId && $previousWrite !== null && $previousWrite !== ($template['write_date'] ?? null)) {
+            SyncMapping::where('entity_type', 'product')
+                ->where('erp_id', $lookupId)
+                ->where('erp_account_id', (int) $erpAccountId)
+                ->whereNotNull('ecom_account_id')
+                ->whereIn('ecom_status', \App\Services\Sync\SyncEntityState::SYNCED_ALIASES)
+                ->update(['ecom_status' => \App\Services\Sync\SyncEntityState::STATUS_UPDATED]);
+        }
 
         if ($erpAccountId) {
             SyncMapping::upsertForErpFetch('product', [

@@ -22,12 +22,18 @@ class ConfigureWebhooksCommand extends Command
     protected $signature = 'webhooks:configure
                             {--unregister-all : Remove all webhooks regardless of settings}
                             {--list          : Show currently registered webhooks}
-                            {--dry-run       : Show what would be done without making changes}';
+                            {--dry-run       : Show what would be done without making changes}
+                            {--driver=       : Shop type, when it is not the one in Global Settings}';
 
     protected $description = 'Configure e-commerce webhooks based on sync direction settings';
 
-    public function handle(SettingsService $settings, EcomInterface $ecom): int
+    public function handle(SettingsService $settings): int
     {
+        if ($this->option('driver')) {
+            app(\App\Services\ConnectorAccountContext::class)->setEcomDriverScope((string) $this->option('driver'));
+        }
+
+        $ecom       = app(EcomInterface::class);
         $ecomDriver = $settings->ecomDriver();
         
         $this->info("Configuring webhooks for {$ecomDriver}...");

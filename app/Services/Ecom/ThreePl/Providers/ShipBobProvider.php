@@ -82,7 +82,10 @@ class ShipBobProvider implements ThreePlProvider
 
     public function createProduct(array $product): array
     {
-        return $this->client->post('/product', $this->shipBobProduct($product) + ['type_id' => 1]);
+        $product             = $this->shipBobProduct($product);
+        $product['variants'] = array_map(fn (array $v) => $this->withPackaging($v), $product['variants']);
+
+        return $this->client->post('/product', $product + ['type_id' => 1]);
     }
 
     public function updateProduct(string $id, array $product): array
@@ -96,10 +99,37 @@ class ShipBobProvider implements ThreePlProvider
         $product = $this->shipBobProduct($product);
 
         // ShipBob needs the variant id to update an existing variant.
-        $idsBySku = array_column($existing['variants'], 'id', 'sku');
+        // A preference already chosen (e.g. in the ShipBob dashboard) is left alone.
+        $bySku = array_column($existing['variants'], null, 'sku');
+
+        // A new size takes the packaging of the ones already there: ShipBob refuses
+        // packaging that does not suit the product's category.
+        $packed = collect($existing['variants'])->first(
+            fn ($v) => !empty($v['packaging_requirement']['id']) && !empty($v['packaging_material_type']['id'])
+        );
+        $sibling = $packed === null ? [] : [
+            'packaging_requirement_id'   => (int) $packed['packaging_requirement']['id'],
+            'packaging_material_type_id' => (int) $packed['packaging_material_type']['id'],
+        ];
+
         foreach ($product['variants'] as &$variant) {
-            if (isset($idsBySku[$variant['sku']])) {
-                $variant['id'] = (int) $idsBySku[$variant['sku']];
+            $current = $bySku[$variant['sku']] ?? null;
+
+            if (isset($current['id'])) {
+                $variant['id'] = (int) $current['id'];
+            }
+
+            // Customs details typed in ShipBob (country, value) are kept; a code already there wins.
+            if (isset($variant['customs'], $current['customs'])) {
+                if (!empty($current['customs']['hs_tariff_code'])) {
+                    unset($variant['customs']);
+                } else {
+                    $variant['customs'] += array_filter($current['customs'], fn ($value) => $value !== null && $value !== '');
+                }
+            }
+
+            if (empty($current['packaging_material_type']) && empty($current['packaging_requirement'])) {
+                $variant = $this->withPackaging($current === null ? $variant + $sibling : $variant);
             }
         }
         unset($variant);
@@ -162,10 +192,12 @@ class ShipBobProvider implements ThreePlProvider
 
     public function shipments(string $orderId): array
     {
-        $status = (string) ($this->getOrder($orderId)['status'] ?? '');
+        $order  = $this->getOrder($orderId);
+        $status = (string) ($order['status'] ?? '');
 
-        // Nothing has left the warehouse before the order is (partly) fulfilled.
-        if (!in_array($status, ['Fulfilled', 'PartiallyFulfilled'], true)) {
+        // Nothing has left the warehouse before the order is (partly) fulfilled, or a parcel arrived.
+        if (!in_array($status, ['Fulfilled', 'PartiallyFulfilled'], true)
+            && array_filter((array) ($order['shipments'] ?? []), fn ($s) => is_array($s) && $this->wasDelivered($s)) === []) {
             return ['shipments' => [], 'complete' => false];
         }
 
@@ -173,11 +205,11 @@ class ShipBobProvider implements ThreePlProvider
             $this->client->get('/order/' . rawurlencode($orderId) . '/shipment'),
             fn (array $s) => !in_array($s['status'] ?? '', self::DEAD_SHIPMENTS, true)
         ));
-        $sent = array_values(array_filter($live, fn (array $s) => ($s['status'] ?? '') === 'Completed'));
+        $sent = array_values(array_filter($live, fn (array $s) => ($s['status'] ?? '') === 'Completed' || $this->wasDelivered($s)));
 
         return [
             'shipments' => $this->shipmentRows($sent),
-            'complete'  => $status === 'Fulfilled' && $live !== [] && count($sent) === count($live),
+            'complete'  => $status !== 'PartiallyFulfilled' && $live !== [] && count($sent) === count($live),
         ];
     }
 
@@ -248,6 +280,12 @@ class ShipBobProvider implements ThreePlProvider
     }
 
     /** @return list<array<string, mixed>> */
+    /** A delivery date proves the parcel left, even while the status fields lag (seen on the sandbox). */
+    private function wasDelivered(array $shipment): bool
+    {
+        return trim((string) ($shipment['delivery_date'] ?? '')) !== '';
+    }
+
     private function shipmentRows(array $shipments): array
     {
         return array_map(fn (array $s) => [
@@ -268,16 +306,49 @@ class ShipBobProvider implements ThreePlProvider
      * every shipment carries a delivery_date once it reached the customer: the order is
      * delivered when it is fulfilled and all its live shipments have one.
      */
+    /** The order orderOutcome() just read, so orderProblem() does not read it twice. */
+    private ?array $lastOrder = null;
+
+    /** Shipment or order statuses that need someone to act in ShipBob. */
+    private const HELD = ['Exception', 'OnHold'];
+
+    public function orderProblem(string $id): ?string
+    {
+        $order = (string) ($this->lastOrder['id'] ?? '') === $id ? $this->lastOrder : $this->getOrder($id);
+        $held  = array_filter(
+            (array) ($order['shipments'] ?? []),
+            fn ($s) => is_array($s) && in_array($s['status'] ?? '', self::HELD, true)
+        );
+
+        if ($held === [] && !in_array($order['status'] ?? '', self::HELD, true)) {
+            return null;
+        }
+
+        // ShipBob names its reasons like "PackagePreferenceNotSet".
+        $reasons = [];
+        foreach ($held as $shipment) {
+            foreach ((array) ($shipment['status_details'] ?? []) as $detail) {
+                $name = trim((string) ($detail['name'] ?? ''));
+                if ($name !== '') {
+                    $reasons[$name] = ucfirst(strtolower(trim(preg_replace('/(?<!^)(?=[A-Z])/', ' ', $name))));
+                }
+            }
+        }
+
+        return $reasons === [] ? 'no reason given' : implode(', ', $reasons);
+    }
+
     public function orderOutcome(string $id): ?string
     {
-        $order  = $this->getOrder($id);
+        $order  = $this->lastOrder = $this->getOrder($id);
         $status = strtolower(trim((string) ($order['status'] ?? '')));
 
         if (in_array($status, ['cancelled', 'canceled'], true)) {
             return 'cancelled';
         }
 
-        if ($status !== 'fulfilled') {
+        // "Processing" too: the delivery dates can be there before ShipBob moves the order on.
+        if (!in_array($status, ['fulfilled', 'processing'], true)) {
             return null;
         }
 
@@ -287,7 +358,7 @@ class ShipBobProvider implements ThreePlProvider
         );
 
         foreach ($live as $shipment) {
-            if (trim((string) ($shipment['delivery_date'] ?? '')) === '') {
+            if (!$this->wasDelivered($shipment)) {
                 return null;
             }
         }
@@ -304,6 +375,17 @@ class ShipBobProvider implements ThreePlProvider
         'order.shipment.delivered',
         'order.shipment.cancelled',
     ];
+
+    /** ShipBob's API has no image upload; images are added in its dashboard. */
+    public function acceptsProductImages(): bool
+    {
+        return false;
+    }
+
+    public function canUpdateProducts(): bool
+    {
+        return true;
+    }
 
     public function canRegisterWebhooks(): bool
     {
@@ -374,15 +456,40 @@ class ShipBobProvider implements ThreePlProvider
         return ['shipbob_channel_id' => (string) $channelId];
     }
 
-    /** ShipBob has no HSN, price or tax fields (India); drop what it would reject. */
+    /**
+     * The standard product in ShipBob's terms: weight in ounces, the HSN/HS code as
+     * the customs tariff code. It has no price or tax fields, and no API for images.
+     */
     private function shipBobProduct(array $product): array
     {
-        $product['variants'] = array_map(
-            fn (array $v) => array_diff_key($v, array_flip(['hsn', 'price', 'tax_rate'])),
-            $product['variants'] ?? []
-        );
+        // ShipBob's categories are its own numbered list, not names.
+        unset($product['category']);
+
+        $factor = (float) config('connectors.ecom.3pl.providers.shipbob.weight_factor', 0);
+
+        $product['variants'] = array_map(function (array $v) use ($factor) {
+            if (isset($v['weight']) && $factor > 0) {
+                $v['weight'] = round((float) $v['weight'] * $factor, 2);
+            }
+            if (!empty($v['hsn'])) {
+                $v['customs'] = ['hs_tariff_code' => (string) $v['hsn']];
+            }
+
+            return array_diff_key($v, array_flip(['hsn', 'price', 'tax_rate']));
+        }, $product['variants'] ?? []);
 
         return $product;
+    }
+
+    /** The configured packaging preference, without which ShipBob holds the order. */
+    private function withPackaging(array $variant): array
+    {
+        $packaging = (array) config('connectors.ecom.3pl.providers.shipbob.packaging', []);
+
+        return $variant + array_filter([
+            'packaging_requirement_id'   => (int) ($packaging['requirement_id'] ?? 0),
+            'packaging_material_type_id' => (int) ($packaging['material_type_id'] ?? 0),
+        ]);
     }
 
     /** ShipBob has no payment method or tax fields (India); drop what it would reject. */

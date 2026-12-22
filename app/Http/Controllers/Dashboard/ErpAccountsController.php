@@ -36,6 +36,7 @@ class ErpAccountsController extends Controller
     public function store(Request $request)
     {
         $data = $this->validated($request);
+        $this->rejectDuplicate($data);
 
         if ($request->boolean('is_default')) {
             $this->clearDefaultFlags();
@@ -63,6 +64,7 @@ class ErpAccountsController extends Controller
     public function update(Request $request, ErpAccount $account)
     {
         $data = $this->validated($request, $account);
+        $this->rejectDuplicate($data, $account);
 
         if ($request->boolean('is_default')) {
             $this->clearDefaultFlags();
@@ -128,6 +130,43 @@ class ErpAccountsController extends Controller
         }
 
         return $data;
+    }
+
+    /**
+     * One account per name and per ERP database (address, database, user, company).
+     * Editing is only checked for what changes.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function rejectDuplicate(array $data, ?ErpAccount $existing = null): void
+    {
+        $others = ErpAccount::where('driver', $data['driver'])
+            ->when($existing, fn ($q) => $q->whereKeyNot($existing->id))
+            ->get();
+
+        $lower = fn ($v) => mb_strtolower(rtrim(trim((string) $v), '/'));
+        $name  = $lower($data['name']);
+
+        if (($existing === null || $lower($existing->name) !== $name)
+            && $others->contains(fn (ErpAccount $a) => $lower($a->name) === $name)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['name' => 'An account with this name already exists.']);
+        }
+
+        $key = fn ($row) => implode('|', array_map($lower, [
+            data_get($row, 'url'), data_get($row, 'db_name'), data_get($row, 'username'), data_get($row, 'company'),
+        ]));
+
+        if ($existing !== null && $key($existing) === $key($data)) {
+            return;
+        }
+
+        $same = $others->first(fn (ErpAccount $a) => $key($a) === $key($data));
+
+        if ($same) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'url' => "This connection is already saved as \"{$same->name}\". Edit that account instead.",
+            ]);
+        }
     }
 
     private function clearDefaultFlags(): void

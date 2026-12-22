@@ -6,6 +6,8 @@ use App\Http\Controllers\Dashboard\CustomersController;
 use App\Http\Controllers\Dashboard\InventoryController;
 use App\Http\Controllers\Dashboard\OrdersController;
 use App\Http\Controllers\Dashboard\ProductsController;
+use App\Models\AccountPair;
+use App\Models\ErpAccount;
 use App\Services\SettingsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -30,12 +32,22 @@ class ScheduledSyncRunner
         $ctx     = app(\App\Services\ConnectorAccountContext::class);
         $results = [];
 
-        $ctx->runForEachActivePair(function ($pair) use ($only, &$results) {
-            $label = app(\App\Services\ConnectorAccountContext::class)->pairLabel() ?: 'Connection';
-            foreach ($this->runAllForCurrentAccount($only) as $key => $val) {
-                $results["{$label}/{$key}"] = $val;
-            }
-        });
+        // One shop type after another, each with its own accounts and directions.
+        foreach ($ctx->activeEcomDrivers() as $driver) {
+            $ctx->withEcomDriver($driver, function () use ($ctx, $driver, $only, &$results) {
+                // A second shop type runs only once its accounts are set up in Field Config.
+                if ($driver !== $this->settings->primaryEcomDriver() && $ctx->configuredPairs()->isEmpty()) {
+                    return;
+                }
+
+                $ctx->runForEachActivePair(function ($pair) use ($ctx, $only, &$results) {
+                    $label = $ctx->pairLabel() ?: 'Connection';
+                    foreach ($this->runAllForCurrentAccount($only) as $key => $val) {
+                        $results["{$label}/{$key}"] = $val;
+                    }
+                });
+            });
+        }
 
         if ($results === []) {
             return $this->runAllForCurrentAccount($only);
@@ -57,15 +69,13 @@ class ScheduledSyncRunner
             'dispatch'  => fn () => $this->runDispatch(),
         ];
 
+        // One step or all of them, a broken account must not stop the other accounts.
         if ($only !== null && isset($pipeline[$only])) {
-            return [$only => $pipeline[$only]()];
+            $pipeline = [$only => $pipeline[$only]];
         }
 
         $results = [];
         foreach ($pipeline as $name => $run) {
-            if ($only !== null && $name !== $only) {
-                continue;
-            }
             try {
                 $results[$name] = $run();
             } catch (\Throwable $e) {
@@ -145,7 +155,7 @@ class ScheduledSyncRunner
             $steps[] = $this->invoke(CustomersController::class, 'postCustomers', ['direction' => 'erp_to_ecom']);
         }
 
-        if ($mode === 'ecom_to_erp' || $mode === 'bidirectional') {
+        if (($mode === 'ecom_to_erp' || $mode === 'bidirectional') && $this->takesStoreRecords('customer')) {
             $steps[] = $this->invoke(CustomersController::class, 'pull');
             $steps[] = $this->invoke(CustomersController::class, 'postCustomers', ['direction' => 'ecom_to_erp']);
         }
@@ -166,19 +176,17 @@ class ScheduledSyncRunner
         }
 
         $steps = [];
-        $pair  = $this->currentPair();
 
         if ($mode === 'erp_to_ecom' || $mode === 'bidirectional') {
             $steps[] = $this->invoke(OrdersController::class, 'fetch');
             $steps[] = $this->invoke(OrdersController::class, 'postSales', ['direction' => 'erp_to_ecom']);
 
             if ($this->settings->isFulfillmentProvider()) {
-                $this->restorePair($pair);
                 $steps[] = app(ThreePlOrderCancellation::class)->run();
             }
         }
 
-        if ($mode === 'ecom_to_erp' || $mode === 'bidirectional') {
+        if (($mode === 'ecom_to_erp' || $mode === 'bidirectional') && $this->takesStoreRecords('sales_order')) {
             $steps[] = $this->invoke(OrdersController::class, 'pull');
             $steps[] = $this->invoke(OrdersController::class, 'postSales', ['direction' => 'ecom_to_erp']);
         }
@@ -201,7 +209,6 @@ class ScheduledSyncRunner
         }
 
         $steps = [];
-        $pair  = $this->currentPair();
 
         if ($this->settings->allowsDispatchErpToEcom()) {
             $steps[] = $this->invoke(OrdersController::class, 'fetchDispatch', ['direction' => 'erp_to_ecom']);
@@ -218,8 +225,12 @@ class ScheduledSyncRunner
         }
 
         if ($steps !== [] && $this->settings->isFulfillmentProvider()) {
-            $this->restorePair($pair);
             $steps[] = app(ThreePlStatusSync::class)->run($onlyEcomOrderId);
+        }
+
+        // A store's orders that a 3PL shipped get the 3PL's tracking.
+        if ($steps !== [] && ($tracking = app(ShopTrackingSync::class)->run()) !== null) {
+            $steps[] = $tracking;
         }
 
         if ($steps === []) {
@@ -229,29 +240,37 @@ class ScheduledSyncRunner
         return $this->summarize('Dispatch', $steps);
     }
 
-    /** @return array{0: ?\App\Models\EcomAccount, 1: ?\App\Models\ErpAccount} */
-    private function currentPair(): array
-    {
-        $context = app(\App\Services\ConnectorAccountContext::class);
-
-        return [$context->ecomAccount(), $context->erpAccount()];
-    }
-
     /**
-     * The dashboard actions run above may change the selected accounts; put the
-     * pair this stage started with back before the next step.
-     *
-     * @param  array{0: ?\App\Models\EcomAccount, 1: ?\App\Models\ErpAccount}  $pair
+     * An order or customer of a store goes into one ERP account only. For a store
+     * set up with several, that is the one from Account Pairs, else the default.
      */
-    private function restorePair(array $pair): void
+    private function takesStoreRecords(string $entityType): bool
     {
         $context = app(\App\Services\ConnectorAccountContext::class);
-        $context->setEcomAccount($pair[0]);
-        $context->setErpAccount($pair[1]);
+        $ecomId  = $context->ecomAccountId();
+        $erpId   = $context->erpAccountId();
+
+        if (!$ecomId || !$erpId) {
+            return true;
+        }
+
+        $linked = $context->erpAccountIdsForEntityStore($entityType, 'ecom_to_erp', $ecomId);
+        if ($linked->count() < 2) {
+            return true;
+        }
+
+        $paired = (int) AccountPair::active()->where('ecom_account_id', $ecomId)->value('erp_account_id');
+        if (!$linked->contains($paired)) {
+            $paired = (int) ErpAccount::active()->whereIn('id', $linked)
+                ->orderByDesc('is_default')->orderBy('id')->value('id');
+        }
+
+        return $paired === $erpId;
     }
 
     /**
      * Invoke a dashboard controller action exactly as the UI AJAX buttons do.
+     * Actions may change the selected accounts, so the pair is put back after each.
      *
      * @param  class-string  $controller
      * @return array{level: string, message: string}
@@ -262,12 +281,22 @@ class ScheduledSyncRunner
         $request->headers->set('Accept', 'application/json');
         $request->headers->set('X-Requested-With', 'XMLHttpRequest');
 
-        if (app(\App\Services\ConnectorAccountContext::class)->ecomAccountId()) {
+        $context = app(\App\Services\ConnectorAccountContext::class);
+        [$ecom, $erp] = [$context->ecomAccount(), $context->erpAccount()];
+
+        if ($context->ecomAccountId()) {
             $request->attributes->set('_account_loop', true);
         }
 
-        /** @var JsonResponse|\Illuminate\Http\RedirectResponse $response */
-        $response = app()->call([app($controller), $method], ['request' => $request]);
+        try {
+            /** @var JsonResponse|\Illuminate\Http\RedirectResponse $response */
+            $response = app()->call([app($controller), $method], ['request' => $request]);
+        } finally {
+            if ($ecom || $erp) {
+                $context->setEcomAccount($ecom);
+                $context->setErpAccount($erp);
+            }
+        }
 
         if ($response instanceof JsonResponse) {
             $data = $response->getData(true);

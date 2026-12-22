@@ -103,6 +103,12 @@ interface ThreePlProvider
      */
     public function webhookTarget(array $headers, array $payload): ?array;
 
+    /** Whether createProduct() passes on an image address ('image_url' on each variant). */
+    public function acceptsProductImages(): bool;
+
+    /** Whether updateProduct() can change a product the 3PL already has. */
+    public function canUpdateProducts(): bool;
+
     /**
      * Whether this 3PL lets us create webhook subscriptions through its API.
      * When false, the webhook address is entered in the 3PL's own dashboard.
@@ -131,4 +137,11 @@ interface ThreePlProvider
      * or when this 3PL does not report it.
      */
     public function orderOutcome(string $id): ?string;
+
+    /**
+     * Why the 3PL is holding an open order back (no stock, bad address, ...), in words.
+     * Null when it is not held, or when this 3PL does not say. Asked right after
+     * orderOutcome() for the same order.
+     */
+    public function orderProblem(string $id): ?string;
 }
