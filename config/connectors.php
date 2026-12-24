@@ -63,6 +63,39 @@ return [
             ],
         ],
 
+        'zoho' => [
+            'adapter'      => \App\Services\Erp\Zoho\ZohoErpAdapter::class,
+            'label'        => 'Zoho Inventory',
+            'icon'         => '📦',
+            'color'        => 'blue',
+            'credentials'  => [],
+            'jobs'         => [],
+            // State names as typed in Zoho, to the codes 3PLs expect.
+            'state_codes'  => [
+                'US' => ['alabama' => 'AL', 'alaska' => 'AK', 'arizona' => 'AZ', 'arkansas' => 'AR', 'california' => 'CA', 'colorado' => 'CO', 'connecticut' => 'CT', 'delaware' => 'DE', 'district of columbia' => 'DC', 'florida' => 'FL', 'georgia' => 'GA', 'hawaii' => 'HI', 'idaho' => 'ID', 'illinois' => 'IL', 'indiana' => 'IN', 'iowa' => 'IA', 'kansas' => 'KS', 'kentucky' => 'KY', 'louisiana' => 'LA', 'maine' => 'ME', 'maryland' => 'MD', 'massachusetts' => 'MA', 'michigan' => 'MI', 'minnesota' => 'MN', 'mississippi' => 'MS', 'missouri' => 'MO', 'montana' => 'MT', 'nebraska' => 'NE', 'nevada' => 'NV', 'new hampshire' => 'NH', 'new jersey' => 'NJ', 'new mexico' => 'NM', 'new york' => 'NY', 'north carolina' => 'NC', 'north dakota' => 'ND', 'ohio' => 'OH', 'oklahoma' => 'OK', 'oregon' => 'OR', 'pennsylvania' => 'PA', 'rhode island' => 'RI', 'south carolina' => 'SC', 'south dakota' => 'SD', 'tennessee' => 'TN', 'texas' => 'TX', 'utah' => 'UT', 'vermont' => 'VT', 'virginia' => 'VA', 'washington' => 'WA', 'west virginia' => 'WV', 'wisconsin' => 'WI', 'wyoming' => 'WY'],
+                'IN' => ['andhra pradesh' => 'AP', 'arunachal pradesh' => 'AR', 'assam' => 'AS', 'bihar' => 'BR', 'chhattisgarh' => 'CG', 'goa' => 'GA', 'gujarat' => 'GJ', 'haryana' => 'HR', 'himachal pradesh' => 'HP', 'jharkhand' => 'JH', 'karnataka' => 'KA', 'kerala' => 'KL', 'madhya pradesh' => 'MP', 'maharashtra' => 'MH', 'manipur' => 'MN', 'meghalaya' => 'ML', 'mizoram' => 'MZ', 'nagaland' => 'NL', 'odisha' => 'OD', 'punjab' => 'PB', 'rajasthan' => 'RJ', 'sikkim' => 'SK', 'tamil nadu' => 'TN', 'telangana' => 'TS', 'tripura' => 'TR', 'uttar pradesh' => 'UP', 'uttarakhand' => 'UK', 'west bengal' => 'WB', 'delhi' => 'DL', 'chandigarh' => 'CH', 'jammu and kashmir' => 'JK', 'ladakh' => 'LA', 'puducherry' => 'PY'],
+            ],
+            // Accounts can be added while another ERP is the selected one.
+            'add_anytime'  => true,
+            'account'      => [
+                'handler' => \App\Services\Erp\Zoho\ZohoAccountHandler::class,
+                'form'    => 'dashboard.accounts.erp._zoho',
+            ],
+            'data_centres' => [
+                'in'     => 'India',
+                'com'    => 'United States',
+                'eu'     => 'Europe',
+                'com.au' => 'Australia',
+                'jp'     => 'Japan',
+            ],
+            'entity_types' => [
+                'product'   => ['product'],
+                'order'     => ['order', 'sales_order'],
+                'customer'  => ['customer'],
+                'inventory' => ['inventory'],
+            ],
+        ],
+
         'erpnext' => [
             'adapter'      => \App\Services\Erp\ErpNext\ErpNextErpAdapter::class,
             'label'        => 'ERPNext',

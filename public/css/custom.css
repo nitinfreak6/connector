@@ -1,0 +1,12 @@
+/* Labels such as roles, statuses and log types: told apart by text colour, no background. */
+.badge {
+    display: inline-block;
+    background-color: transparent !important;
+    font-weight: 600;
+}
+
+/* Slim scrollbar that matches the dark sidebar. */
+aside nav {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(165, 180, 252, 0.35) transparent;
+}

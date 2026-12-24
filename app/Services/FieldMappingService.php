@@ -1443,6 +1443,21 @@ namespace App\Services;
             $this->enrichEcomToErpProductPayload($payload, $ecomProduct, $ecomDriver, $erp);
             $this->assertEcomToErpProductPayload($payload, $configs, $ecomProduct);
 
+            if ($erp instanceof \App\Services\Erp\TakesProductVariants) {
+                foreach (array_values(array_filter((array) ($ecomProduct['variants'] ?? []), 'is_array')) as $variant) {
+                    // The variant stands alone, so a blank is never filled from another variant.
+                    $alone = ['variants' => [$variant]] + $ecomProduct;
+                    $row   = [];
+
+                    foreach ($variantConfigs as $config) {
+                        $this->applyEcomToErpConfig($row, $variant, $alone, $config, $erp, $ecomDriver);
+                    }
+
+                    $row['_options']      = array_values((array) ($variant['selectedOptions'] ?? []));
+                    $payload['_variants'][] = $row;
+                }
+            }
+
             return $payload;
         }
 

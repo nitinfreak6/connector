@@ -178,7 +178,12 @@ class ConnectorAccountContext
             return $configured;
         }
 
+        // Only the shop type and ERP in view: another shop type's pair must not join in.
+        $settings = app(SettingsService::class);
+
         $fromAccountPairs = AccountPair::active()
+            ->whereIn('ecom_account_id', EcomAccount::active()->forDriver($settings->ecomDriver())->pluck('id'))
+            ->whereIn('erp_account_id', ErpAccount::active()->forDriver($settings->erpDriver())->pluck('id'))
             ->get()
             ->map(fn ($pair) => (object) [
                 'ecom_account_id' => (int) $pair->ecom_account_id,

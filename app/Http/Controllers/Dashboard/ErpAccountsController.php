@@ -13,23 +13,28 @@ class ErpAccountsController extends Controller
 
     public function index()
     {
-        $accounts = ErpAccount::where('driver', $this->settings->erpDriver())
+        $extra    = $this->extraDrivers();
+        $accounts = ErpAccount::whereIn('driver', array_merge([$this->settings->erpDriver()], array_keys($extra)))
             ->orderByDesc('is_default')
             ->orderBy('name')
             ->get();
 
         return view('dashboard.accounts.erp.index', [
-            'accounts'    => $accounts,
-            'driverLabel' => $this->settings->erpDisplayName(),
+            'accounts'     => $accounts,
+            'driverLabel'  => $this->settings->erpDisplayName(),
+            'extraDrivers' => $extra,
+            'activeDriver' => $this->settings->erpDriver(),
         ]);
     }
 
-    public function create()
+    public function create(Request $request)
     {
+        $driver = $this->driverFor($request->query('driver'));
+
         return view('dashboard.accounts.erp.form', [
             'account'     => null,
-            'driverLabel' => $this->settings->erpDisplayName(),
-            'erpDriver'   => $this->settings->erpDriver(),
+            'driverLabel' => $this->labelFor($driver),
+            'erpDriver'   => $driver,
         ]);
     }
 
@@ -39,7 +44,7 @@ class ErpAccountsController extends Controller
         $this->rejectDuplicate($data);
 
         if ($request->boolean('is_default')) {
-            $this->clearDefaultFlags();
+            $this->clearDefaultFlags($data['driver']);
         }
 
         ErpAccount::create($data);
@@ -56,8 +61,8 @@ class ErpAccountsController extends Controller
 
         return view('dashboard.accounts.erp.form', [
             'account'     => $account,
-            'driverLabel' => $this->settings->erpDisplayName(),
-            'erpDriver'   => $this->settings->erpDriver(),
+            'driverLabel' => $this->labelFor($account->driver),
+            'erpDriver'   => $account->driver,
         ]);
     }
 
@@ -67,7 +72,7 @@ class ErpAccountsController extends Controller
         $this->rejectDuplicate($data, $account);
 
         if ($request->boolean('is_default')) {
-            $this->clearDefaultFlags();
+            $this->clearDefaultFlags($data['driver']);
         }
 
         $account->update($data);
@@ -86,7 +91,12 @@ class ErpAccountsController extends Controller
     /** @return array<string, mixed> */
     private function validated(Request $request, ?ErpAccount $existing = null): array
     {
-        $driver = $this->settings->erpDriver();
+        $driver = $existing?->driver ?? $this->driverFor($request->input('driver'));
+
+        // An ERP that connects its own way has its own field rules.
+        if ($handler = config("connectors.erp.{$driver}.account.handler")) {
+            return app($handler)->validated($request, $existing);
+        }
 
         $rules = [
             'name'                => 'required|string|max:120',
@@ -152,11 +162,14 @@ class ErpAccountsController extends Controller
             throw \Illuminate\Validation\ValidationException::withMessages(['name' => 'An account with this name already exists.']);
         }
 
-        $key = fn ($row) => implode('|', array_map($lower, [
-            data_get($row, 'url'), data_get($row, 'db_name'), data_get($row, 'username'), data_get($row, 'company'),
-        ]));
+        // With its own sign-in, the organization is the connection, whichever client signs in.
+        $parts = config("connectors.erp.{$data['driver']}.account.handler")
+            ? ['url', 'db_name']
+            : ['url', 'db_name', 'username', 'company'];
+        $key = fn ($row) => implode('|', array_map(fn ($part) => $lower(data_get($row, $part)), $parts));
 
-        if ($existing !== null && $key($existing) === $key($data)) {
+        // An edit without a new sign-in keeps its organization.
+        if ($existing !== null && (!array_key_exists('db_name', $data) || $key($existing) === $key($data))) {
             return;
         }
 
@@ -169,8 +182,31 @@ class ErpAccountsController extends Controller
         }
     }
 
-    private function clearDefaultFlags(): void
+    private function clearDefaultFlags(string $driver): void
     {
-        ErpAccount::where('driver', $this->settings->erpDriver())->update(['is_default' => false]);
+        ErpAccount::where('driver', $driver)->update(['is_default' => false]);
+    }
+
+    /** @return array<string, string> ERPs whose accounts can be added while not selected */
+    private function extraDrivers(): array
+    {
+        return collect(config('connectors.erp', []))
+            ->filter(fn ($config) => !empty($config['add_anytime']))
+            ->map(fn ($config) => $config['label'])
+            ->all();
+    }
+
+    private function driverFor(mixed $requested): string
+    {
+        return is_string($requested) && array_key_exists($requested, $this->extraDrivers())
+            ? $requested
+            : $this->settings->erpDriver();
+    }
+
+    private function labelFor(string $driver): string
+    {
+        return $driver === $this->settings->erpDriver()
+            ? $this->settings->erpDisplayName()
+            : (string) config("connectors.erp.{$driver}.label", ucfirst($driver));
     }
 }

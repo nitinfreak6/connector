@@ -32,6 +32,8 @@
       class="bg-white rounded-xl border border-gray-200 shadow-sm p-6 max-w-2xl space-y-4">
     @csrf
     @if(isset($account)) @method('PUT') @endif
+    <input type="hidden" name="driver" value="{{ $erpDriver }}">
+    @php $ownForm = config("connectors.erp.{$erpDriver}.account.form"); @endphp
     <fieldset @if($settingsReadOnly ?? false) disabled style="border:none;margin:0;padding:0" @endif>
 
     <div>
@@ -41,6 +43,9 @@
                class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2">
     </div>
 
+    @if($ownForm)
+        @include($ownForm, ['account' => $account ?? null])
+    @else
     <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">Base URL <span class="text-red-500">*</span></label>
         <input type="url" name="url" value="{{ old('url', $account->url ?? '') }}" required
@@ -96,6 +101,7 @@
     @endif
 
     @include('dashboard.accounts._mapping-defaults', ['side' => 'erp', 'account' => $account ?? null])
+    @endif
 
     <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">Timeout (seconds)</label>

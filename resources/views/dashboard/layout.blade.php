@@ -278,7 +278,7 @@
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="text-white text-sm font-medium truncate">{{ auth()->user()->name }}</div>
-                    <div class="text-indigo-300 text-xs truncate">{{ auth()->user()->role }}</div>
+                    <div class="text-indigo-300 text-xs truncate capitalize">{{ auth()->user()->role }}</div>
                 </div>
                 <form method="POST" action="{{ route('logout') }}">
                     @csrf

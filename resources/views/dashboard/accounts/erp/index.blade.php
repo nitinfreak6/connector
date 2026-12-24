@@ -11,10 +11,20 @@
         </p>
     </div>
     @unless($settingsReadOnly ?? false)
-    <a href="{{ route('dashboard.settings.erp.accounts.create') }}"
-       class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
-        + Add ERP Account
-    </a>
+    <div class="flex items-center gap-2">
+        @foreach($extraDrivers as $slug => $label)
+            @if($slug !== $activeDriver)
+            <a href="{{ route('dashboard.settings.erp.accounts.create', ['driver' => $slug]) }}"
+               class="inline-flex items-center gap-1.5 border border-indigo-600 text-indigo-600 hover:bg-indigo-50 px-4 py-2 rounded-lg text-sm font-medium">
+                + Add {{ $label }} Account
+            </a>
+            @endif
+        @endforeach
+        <a href="{{ route('dashboard.settings.erp.accounts.create') }}"
+           class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
+            + Add ERP Account
+        </a>
+    </div>
     @endunless
 </div>
 
@@ -47,6 +57,9 @@
                 <td class="px-5 py-3 text-gray-400">{{ $i + 1 }}</td>
                 <td class="px-5 py-3 font-medium text-gray-800">
                     {{ $account->name }}
+                    @if($account->driver !== $activeDriver)
+                        <span class="ml-1 text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">{{ $extraDrivers[$account->driver] ?? $account->driver }} · not syncing</span>
+                    @endif
                     @if($account->is_default)
                         <span class="ml-1 text-xs bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded">Default</span>
                     @endif

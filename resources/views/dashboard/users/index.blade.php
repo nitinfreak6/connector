@@ -45,7 +45,7 @@
                     </td>
                     <td class="px-5 py-3 text-gray-600">{{ $user->email }}</td>
                     <td class="px-5 py-3">
-                        <span class="badge {{ $user->roleBadgeColor() }}">{{ $user->role }}</span>
+                        <span class="badge capitalize {{ $user->roleBadgeColor() }}">{{ $user->role }}</span>
                     </td>
                     <td class="px-5 py-3">
                         @if($user->is_active)
@@ -57,16 +57,18 @@
                     <td class="px-5 py-3 text-xs text-gray-400">
                         {{ $user->created_at->format('M j, Y') }}
                     </td>
-                    <td class="px-5 py-3 flex items-center gap-3 justify-end">
-                        <a href="{{ route('dashboard.users.edit', $user) }}"
-                           class="text-xs text-indigo-600 hover:underline">Edit</a>
-                        @if($user->id !== auth()->id())
-                        <form method="POST" action="{{ route('dashboard.users.destroy', $user) }}"
-                              onsubmit="return confirm('Delete {{ $user->name }}?')">
-                            @csrf @method('DELETE')
-                            <button type="submit" class="text-xs text-red-500 hover:underline">Delete</button>
-                        </form>
-                        @endif
+                    <td class="px-5 py-3">
+                        <div class="flex items-center justify-end gap-3">
+                            <a href="{{ route('dashboard.users.edit', $user) }}"
+                               class="text-xs text-indigo-600 hover:underline">Edit</a>
+                            @if($user->id !== auth()->id())
+                            <form method="POST" action="{{ route('dashboard.users.destroy', $user) }}"
+                                  onsubmit="return confirm('Delete {{ $user->name }}?')">
+                                @csrf @method('DELETE')
+                                <button type="submit" class="text-xs text-red-500 hover:underline">Delete</button>
+                            </form>
+                            @endif
+                        </div>
                     </td>
                 </tr>
                 @empty
@@ -75,7 +77,9 @@
             </tbody>
         </table>
     </div>
+    @if($users->hasPages())
     <div class="px-5 py-3 border-t border-gray-100">{{ $users->links() }}</div>
+    @endif
 </div>
 
 {{-- Permission matrix --}}
