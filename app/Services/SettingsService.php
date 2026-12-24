@@ -318,10 +318,14 @@ class SettingsService
     // FIX #8: inventory_sync_enabled is the ONE key (from the Inventory Settings card).
     public function isInventorySyncEnabled(): bool
     {
-        if ($this->get('inventory_sync_enabled') !== null) {
-            return $this->isEnabled('inventory_sync_enabled', true);
-        }
-        return $this->isEnabled('sync_inventory_enabled', true);
+        $on = $this->get('inventory_sync_enabled') !== null
+            ? $this->isEnabled('inventory_sync_enabled', true)
+            : $this->isEnabled('sync_inventory_enabled', true);
+
+        // A second shop type can also have its stock sync switched off on its own.
+        $driver = $this->ecomDriver();
+
+        return $on && ($driver === $this->primaryEcomDriver() || $this->isEnabled("{$driver}.inventory_sync_enabled", true));
     }
 
     // FIX #8: sales_order_sync_enabled is the ONE key (from the Sales Settings card).

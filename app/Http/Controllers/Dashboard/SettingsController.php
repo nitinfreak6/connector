@@ -219,6 +219,14 @@ class SettingsController extends Controller
             }
 
             foreach (array_intersect_key((array) $modes, array_flip(self::SYNC_MODE_KEYS)) as $key => $value) {
+                // "Off" is a switch of its own, so the chosen direction is kept for later.
+                if ($key === 'inventory_sync_mode') {
+                    $this->saveShopTypeSetting((string) $driver, 'inventory_sync_enabled', $value === 'off' ? '0' : '1');
+                    if ($value === 'off') {
+                        continue;
+                    }
+                }
+
                 $this->saveShopTypeMode((string) $driver, $key, (string) $value);
             }
         }
@@ -247,12 +255,17 @@ class SettingsController extends Controller
             return;
         }
 
+        $this->saveShopTypeSetting($driver, $key, $this->settings->normalizeSyncMode($value));
+    }
+
+    private function saveShopTypeSetting(string $driver, string $key, string $value): void
+    {
         ConnectorSetting::updateOrCreate(
             ['key' => "{$driver}.{$key}"],
             [
                 'group'     => 'sync_direction',
                 'label'     => ucfirst($driver) . ' ' . str_replace('_', ' ', $key),
-                'value'     => $this->settings->normalizeSyncMode($value),
+                'value'     => $value,
                 'is_secret' => false,
                 'is_active' => true,
             ]
