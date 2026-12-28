@@ -251,6 +251,11 @@ class UniversalSyncService
 
 	public function syncFromEcomToErp(string $entityType, array $ecomData, ?string $scope = null): array
 	{
+		// This record's log holds its own ERP calls, not those made earlier in the same run.
+		if (method_exists($this->erp, 'takeWireLog')) {
+			$this->erp->takeWireLog();
+		}
+
 		$entity = EntityDefinition::where('entity_type', $entityType)->firstOrFail();
 
 		if (!$entity->is_active) {

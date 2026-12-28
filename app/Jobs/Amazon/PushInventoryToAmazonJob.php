@@ -73,6 +73,7 @@ class PushInventoryToAmazonJob implements ShouldQueue, ShouldBeUnique
 
         $log = SyncLog::create([
             'direction'       => 'erp_to_ecom',
+            'ecom_driver' => 'amazon',
             'entity_type'     => 'amazon_inventory',
             'entity_id'       => (string) $productId,
             'action'          => 'update',

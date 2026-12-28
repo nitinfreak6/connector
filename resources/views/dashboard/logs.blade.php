@@ -28,10 +28,11 @@
         </div>
         <div>
             <label class="block text-xs text-gray-500 mb-1">Direction</label>
+            @php $shopNames = count($shopTypes) > 1 ? implode(' / ', $shopTypes) : $ecomDisplayName; @endphp
             <select name="direction" class="border border-gray-200 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-300 outline-none">
                 <option value="">All</option>
-               <option value="erp_to_ecom"  {{ $direction === 'erp_to_ecom'  ? 'selected' : '' }}>{{ $erpDisplayName }} → {{ $ecomDisplayName }}</option>
-				<option value="ecom_to_erp"  {{ $direction === 'ecom_to_erp'  ? 'selected' : '' }}>{{ $ecomDisplayName }} → {{ $erpDisplayName }}</option>
+               <option value="erp_to_ecom"  {{ $direction === 'erp_to_ecom'  ? 'selected' : '' }}>{{ $erpDisplayName }} → {{ $shopNames }}</option>
+				<option value="ecom_to_erp"  {{ $direction === 'ecom_to_erp'  ? 'selected' : '' }}>{{ $shopNames }} → {{ $erpDisplayName }}</option>
             </select>
         </div>
         <div>
@@ -92,9 +93,9 @@
                 <tr class="hover:bg-gray-50 {{ $log->status === 'failed' ? 'bg-red-50/40' : '' }}">
                     <td class="px-4 py-2.5">
                         @if(in_array($log->direction, ['odoo_to_shopify','erp_to_ecom']))
-                            <span class="badge bg-blue-100 text-blue-700 text-xs">{{ $erpDisplayName }} → {{ $ecomDisplayName }}</span>
+                            <span class="badge bg-blue-100 text-blue-700 text-xs">{{ $log->systemName('erp') ?? $erpDisplayName }} → {{ $log->systemName('ecom') ?? $ecomDisplayName }}</span>
                         @else
-                            <span class="badge bg-purple-100 text-purple-700 text-xs">{{ $ecomDisplayName }} → {{ $erpDisplayName }}</span>
+                            <span class="badge bg-purple-100 text-purple-700 text-xs">{{ $log->systemName('ecom') ?? $ecomDisplayName }} → {{ $log->systemName('erp') ?? $erpDisplayName }}</span>
                         @endif
                     </td>
                     <td class="px-4 py-2.5"><span class="badge bg-gray-100 text-gray-600 text-xs">{{ $log->entity_type }}</span></td>

@@ -2,12 +2,15 @@
 
 namespace App\Models;
 
+use App\Services\SettingsService;
 use Illuminate\Database\Eloquent\Model;
 
 class SyncLog extends Model
 {
     protected $fillable = [
         'direction',
+        'ecom_driver',
+        'erp_driver',
         'entity_type',
         'entity_id',
         'action',
@@ -40,6 +43,33 @@ class SyncLog extends Model
     const STATUS_SUCCESS    = 'success';
     const STATUS_FAILED     = 'failed';
     const STATUS_SKIPPED    = 'skipped';
+
+    protected static function booted(): void
+    {
+        // The shop type and ERP of the sync that is running when the row is written.
+        static::creating(function (self $log) {
+            $settings = app(SettingsService::class);
+            $log->ecom_driver ??= $settings->ecomDriver();
+            $log->erp_driver ??= $settings->erpDriver();
+        });
+    }
+
+    /** Name of the shop ("ecom") or ERP ("erp") of this row; null when the row does not record it. */
+    public function systemName(string $side): ?string
+    {
+        $driver = (string) $this->getAttribute("{$side}_driver");
+
+        if ($driver === '') {
+            return null;
+        }
+
+        $settings = app(SettingsService::class);
+        $primary  = $side === 'erp' ? $settings->erpDriver() : $settings->primaryEcomDriver();
+
+        return ($driver === $primary ? $settings->get("{$side}_display_name") : null)
+            ?: config("connectors.{$side}.{$driver}.label")
+            ?: ucfirst($driver);
+    }
 
     public function markSuccess(string $response = ''): void
     {

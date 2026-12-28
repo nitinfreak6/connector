@@ -410,7 +410,12 @@ class OdooErpAdapter implements ErpInterface
         $payload = $this->prepareSaleOrderPayload($orderData, $sourceOrder);
         $orderId = $this->orders->createFromShopify($payload);
 
-        $this->storeCharges()->checkTotal((int) $orderId, $sourceOrder ?: $orderData);
+        // Cancelled in the store before it got here: it must not wait in Odoo as a live quotation.
+        if ($this->isCancelledInStore($sourceOrder ?: $orderData)) {
+            $this->cancelStoreOrder((int) $orderId);
+        } else {
+            $this->storeCharges()->checkTotal((int) $orderId, $sourceOrder ?: $orderData);
+        }
 
         return $orderId;
     }
@@ -418,7 +423,18 @@ class OdooErpAdapter implements ErpInterface
     public function updateOrder(int|string $orderId, array $orderData, array $sourceOrder = []): bool
     {
         // The id arrives as text from the sync mapping; Odoo cannot find a record by "9".
-        $orderId = (int) $orderId;
+        $orderId    = (int) $orderId;
+        $orderState = $this->resolveSaleOrderState($orderId);
+
+        if ($this->isCancelledInStore($sourceOrder)) {
+            return $orderState === 'cancel' || $this->cancelStoreOrder($orderId);
+        }
+
+        // Cancelled in Odoo: nothing from the store brings it back.
+        if ($orderState === 'cancel') {
+            return true;
+        }
+
         $payload = $this->prepareSaleOrderPayload($orderData, $sourceOrder);
 
         $readonly = [
@@ -428,13 +444,23 @@ class OdooErpAdapter implements ErpInterface
         ];
         $payload = array_diff_key($payload, array_flip($readonly));
 
-        $orderState = $this->resolveSaleOrderState($orderId);
         if ($orderState !== null && $orderState !== 'draft') {
+            $shipTo  = (int) ($payload['partner_shipping_id'] ?? 0);
             $payload = $this->stripLockedSaleOrderFieldsForConfirmed($payload, $orderState);
+
+            if ($shipTo && $orderState === 'sale') {
+                $this->changeDeliveryAddress($orderId, $shipTo);
+            }
         }
 
         if (!empty($payload['order_line'])) {
             $payload['order_line'] = $this->reconcileOrderLineCommandsForUpdate($orderId, $payload['order_line']);
+
+            // Odoo refuses to delete a line of a confirmed order.
+            if ($orderState !== null && !in_array($orderState, ['draft', 'sent'], true)) {
+                $payload['order_line'] = array_values(array_filter($payload['order_line'], fn ($c) => ($c[0] ?? null) !== 2));
+            }
+
             if ($payload['order_line'] === []) {
                 unset($payload['order_line']);
             }
@@ -645,7 +671,71 @@ class OdooErpAdapter implements ErpInterface
 
         $this->ensureSaleOrderPricelist($payload, $source);
 
-        return $this->storeCharges()->apply($payload, $source);
+        return $this->withCurrentQuantities($this->storeCharges()->apply($payload, $source), $source);
+    }
+
+    private function isCancelledInStore(array $source): bool
+    {
+        return !empty($source['cancelledAt'] ?? $source['cancelled_at'] ?? null);
+    }
+
+    private function cancelStoreOrder(int $orderId): bool
+    {
+        app(\App\Services\Odoo\OdooService::class)->executeKw(
+            'sale.order',
+            'action_cancel',
+            [[$orderId]],
+            ['context' => ['disable_cancel_warning' => true]]
+        );
+
+        if ($this->resolveSaleOrderState($orderId) !== 'cancel') {
+            throw new \RuntimeException("Odoo did not cancel sale order {$orderId}. Cancel it in Odoo.");
+        }
+
+        return true;
+    }
+
+    /** An item removed or reduced in the store keeps its line, with the quantity that is left. */
+    private function withCurrentQuantities(array $payload, array $source): array
+    {
+        $sold = array_values((array) ($source['lineItems'] ?? $source['line_items'] ?? []));
+
+        // A cancelled order has nothing left, and is kept as it was placed.
+        if ($this->isCancelledInStore($source) || count($sold) > count($payload['order_line'] ?? [])) {
+            return $payload;
+        }
+
+        foreach ($sold as $i => $item) {
+            $left = $item['currentQuantity'] ?? $item['current_quantity'] ?? null;
+
+            if ($left !== null && isset($payload['order_line'][$i][2]) && (float) $left < (float) ($item['quantity'] ?? $left)) {
+                $payload['order_line'][$i][2]['product_uom_qty'] = (float) $left;
+            }
+        }
+
+        return $payload;
+    }
+
+    /** A new delivery address on a confirmed order, while nothing of it has been delivered. */
+    private function changeDeliveryAddress(int $orderId, int $partnerId): void
+    {
+        $odoo = app(\App\Services\Odoo\OdooService::class);
+
+        try {
+            $pickings = $odoo->searchRead('stock.picking', [['sale_id', '=', $orderId], ['state', '!=', 'cancel']], ['id', 'state']);
+
+            if (in_array('done', array_column($pickings, 'state'), true)) {
+                return;
+            }
+
+            $odoo->write('sale.order', [$orderId], ['partner_shipping_id' => $partnerId]);
+
+            if ($pickings !== []) {
+                $odoo->write('stock.picking', array_column($pickings, 'id'), ['partner_id' => $partnerId]);
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Delivery address of sale.order {$orderId} was not changed: {$e->getMessage()}");
+        }
     }
 
     /**

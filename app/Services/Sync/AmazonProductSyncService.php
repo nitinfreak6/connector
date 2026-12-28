@@ -67,6 +67,7 @@ class AmazonProductSyncService
 
             $log = SyncLog::create([
                 'direction'   => 'erp_to_ecom',
+                'ecom_driver' => 'amazon',
                 'entity_type' => self::ENTITY_VARIANT,
                 'entity_id'   => (string) $variant['id'],
                 'action'      => $existingMapping ? 'update' : 'create',

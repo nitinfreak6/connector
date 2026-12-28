@@ -37,6 +37,7 @@ class AmazonOrderSyncService
 
         $log = SyncLog::create([
             'direction'       => 'ecom_to_erp',
+            'ecom_driver' => 'amazon',
             'entity_type'     => self::ENTITY_ORDER,
             'entity_id'       => $amazonOrderId,
             'action'          => 'create',

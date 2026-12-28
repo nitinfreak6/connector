@@ -95,9 +95,9 @@
             <tr class="hover:bg-gray-50 {{ $log->status === 'failed' ? 'bg-red-50/40' : '' }}">
                 <td class="px-4 py-3">
                     @if(in_array($log->direction, ['erp_to_ecom','odoo_to_shopify']))
-                        <span class="badge bg-blue-100 text-blue-700 text-xs">{{ $erpDisplayName }} → {{ $ecomDisplayName }}</span>
+                        <span class="badge bg-blue-100 text-blue-700 text-xs">{{ $log->systemName('erp') ?? $erpDisplayName }} → {{ $log->systemName('ecom') ?? $ecomDisplayName }}</span>
                     @else
-                        <span class="badge bg-purple-100 text-purple-700 text-xs">{{ $ecomDisplayName }} → {{ $erpDisplayName }}</span>
+                        <span class="badge bg-purple-100 text-purple-700 text-xs">{{ $log->systemName('ecom') ?? $ecomDisplayName }} → {{ $log->systemName('erp') ?? $erpDisplayName }}</span>
                     @endif
                 </td>
                 <td class="px-4 py-3 text-xs capitalize text-gray-600">{{ $log->action }}</td>
