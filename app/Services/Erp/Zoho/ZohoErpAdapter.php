@@ -18,7 +18,7 @@ use RuntimeException;
  * Read: products, stock, sales orders (note, cancel check) and shipments back
  * from a 3PL. Written from a web shop: products, customers and sales orders.
  */
-class ZohoErpAdapter implements ErpInterface, TakesProductVariants
+class ZohoErpAdapter implements ErpInterface, TakesProductVariants, \App\Services\Erp\CreatesProductCategories
 {
     /** Stands for "the organization's only stock" when Zoho has no locations. */
     private const MAIN_STOCK = '1';
@@ -240,6 +240,7 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
             'upc'              => preg_match('/^\d{12}$/', (string) ($variant['barcode'] ?? '')) ? (string) $variant['barcode'] : null,
             'ean'              => preg_match('/^\d{13}$/', (string) ($variant['barcode'] ?? '')) ? (string) $variant['barcode'] : null,
             'hsn_or_sac'       => (string) ($variant['l10n_in_hsn_code'] ?? ''),
+            'category_id'      => (string) ($product['categ_id'] ?? ''),
             'product_type'     => 'goods',
             'unit'             => 'pcs',
             'package_details'  => $weight > 0 ? ['weight' => round($weight, 3), 'weight_unit' => 'kg'] : null,
@@ -620,7 +621,8 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
             }
         }
 
-        $lines = $this->orderLinesToWrite((array) ($data['order_line'] ?? []), $reference);
+        $taxes = $this->storeTaxes()->forOrder($sourceOrder);
+        $lines = $this->orderLinesToWrite((array) ($data['order_line'] ?? []), $reference, $sourceOrder, $taxes['lines']);
         $date  = !empty($data['date_order']) ? Carbon::parse((string) $data['date_order']) : now();
 
         $order = $this->zoho->post('salesorders', array_filter([
@@ -629,6 +631,8 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
             'date'             => $date->toDateString(),
             'line_items'       => $lines,
             'shipping_charge'  => (float) ($data['shipping_charges'] ?? 0) ?: null,
+            'is_inclusive_tax' => $taxes['inclusive'] ?: null,
+            'shipping_charge_tax_id' => (float) ($data['shipping_charges'] ?? 0) > 0 ? $taxes['shipping'] : null,
         ]))['salesorder'];
 
         $id = (string) $order['salesorder_id'];
@@ -644,7 +648,8 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
         $shop = (float) ($data['order_total'] ?? 0);
         $zoho = (float) ($order['total'] ?? 0);
         if ($shop > 0 && abs($shop - $zoho) >= 0.01) {
-            $this->postOrderNote($id, "Check the total: the web shop order is {$shop}, this Zoho order is {$zoho}.");
+            $missing = $taxes['missing'] === [] ? '' : ' No Zoho tax for ' . implode('; ', $taxes['missing']) . ': add it in Zoho or map it under Mappings.';
+            $this->postOrderNote($id, "Check the total: the web shop order is {$shop}, this Zoho order is {$zoho}.{$missing}");
         }
 
         $this->memo = [];
@@ -667,7 +672,9 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
         }
 
         if (empty($order['packages'])) {
-            $this->setShippingAddress((string) $orderId, (array) (\Illuminate\Support\Arr::undot($orderData)['shipping_address'] ?? []));
+            $data = \Illuminate\Support\Arr::undot($orderData);
+            $this->updateOrderLines($order, $data, $sourceOrder);
+            $this->setShippingAddress((string) $orderId, (array) ($data['shipping_address'] ?? []));
             $this->memo = [];
         }
 
@@ -696,12 +703,77 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
         ] + $address);
     }
 
+    public function productCategoryId(string $name): int|string
+    {
+        foreach ($this->categories() as $category) {
+            if (mb_strtolower((string) $category['name']) === mb_strtolower($name)) {
+                return (int) $category['category_id'];
+            }
+        }
+
+        $created = $this->zoho->post('categories', ['name' => $name, 'parent_category_id' => -1]);
+        unset($this->memo['categories']);
+
+        return (int) ($created['category']['category_id']
+            ?? throw new RuntimeException("Zoho did not return the new category \"{$name}\"."));
+    }
+
+    /** @return list<array<string, mixed>> Real categories only, without Zoho's ROOT. */
+    private function categories(): array
+    {
+        return $this->memo['categories'] ??= array_values(array_filter(
+            (array) ($this->zoho->get('categories')['categories'] ?? []),
+            fn (array $c) => (string) $c['category_id'] !== '-1'
+        ));
+    }
+
+    private function storeTaxes(): ZohoStoreTaxes
+    {
+        return new ZohoStoreTaxes($this->zoho, app(\App\Services\ChannelMappingService::class), app(\App\Services\SettingsService::class));
+    }
+
+    /** Lines added, removed or changed in the shop, while nothing is packed yet. */
+    private function updateOrderLines(array $order, array $data, array $source): void
+    {
+        if (empty($data['order_line'])) {
+            return;
+        }
+
+        $taxes = $this->storeTaxes()->forOrder($source);
+        $lines = $this->orderLinesToWrite((array) $data['order_line'], (string) ($order['reference_number'] ?? ''), $source, $taxes['lines']);
+        $key   = fn (array $l) => (string) ($l['item_id'] ?? '') ?: (string) ($l['name'] ?? '');
+        $sign  = fn (array $rows) => collect($rows)
+            ->map(fn (array $l) => $key($l) . ':' . (float) $l['quantity'] . ':' . round((float) ($l['rate'] ?? 0), 2) . ':' . ($l['tax_id'] ?? ''))
+            ->sort()->values()->all();
+
+        if ($sign($lines) === $sign($order['line_items'] ?? [])) {
+            return;
+        }
+
+        // A line that stays keeps its id; one left out is removed by Zoho.
+        $ids = collect($order['line_items'] ?? [])->mapWithKeys(fn (array $l) => [$key($l) => $l['line_item_id']]);
+        $lines = array_map(fn (array $l) => $ids->has($key($l)) ? ['line_item_id' => $ids[$key($l)]] + $l : $l, $lines);
+
+        $this->zoho->put("salesorders/{$order['salesorder_id']}", array_filter([
+            'customer_id'      => (string) $order['customer_id'],
+            'line_items'       => $lines,
+            'is_inclusive_tax' => $taxes['inclusive'] ?: null,
+        ]));
+    }
+
     /** @return list<array<string, mixed>> */
-    private function orderLinesToWrite(array $rows, string $reference): array
+    private function orderLinesToWrite(array $rows, string $reference, array $source = [], array $taxIds = []): array
     {
         $lines = [];
 
-        foreach ($rows as $row) {
+        // What is left of each line after items were removed in the shop. A cancelled
+        // order has nothing left, but is still written in full before it is voided.
+        $sourceLines = array_values((array) ($source['lineItems'] ?? $source['line_items'] ?? []));
+        $current     = empty($source['cancelledAt']) && count($sourceLines) === count($rows)
+            ? array_map(fn ($l) => $l['currentQuantity'] ?? $l['current_quantity'] ?? null, $sourceLines)
+            : [];
+
+        foreach (array_values($rows) as $i => $row) {
             // Plain rows, or the [0, 0, values] commands the sync core builds.
             $row      = is_array($row) && array_is_list($row) ? ($row[2] ?? []) : (array) $row;
             $itemId   = (string) ($this->extractRelationId($row['product_id'] ?? null) ?? '');
@@ -711,17 +783,28 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
                 continue;
             }
 
-            if ($itemId === '') {
+            // A one-off line typed in the shop has no SKU and no product: it goes as a text line.
+            $oneOff = $itemId === '' && isset($sourceLines[$i]) && count($sourceLines) === count($rows)
+                && trim((string) ($sourceLines[$i]['sku'] ?? '')) === '' && empty($sourceLines[$i]['variant']) && empty($sourceLines[$i]['variant_id']);
+
+            if ($itemId === '' && !$oneOff) {
                 throw new RuntimeException("Order {$reference}: \"" . ($row['name'] ?? 'a line') . '" has no matching item in Zoho. Sync the product (same SKU) first.');
             }
 
             $discount = (float) ($row['discount_amount'] ?? 0);
+            $rate     = round((float) ($row['price_unit'] ?? 0) - $discount / $quantity, 2);
+            $left     = (float) ($current[$i] ?? $quantity);
+
+            if ($left <= 0) {
+                continue;
+            }
 
             $lines[] = array_filter([
                 'item_id'  => $itemId,
                 'name'     => (string) ($row['name'] ?? ''),
-                'quantity' => $quantity,
-                'rate'     => round((float) ($row['price_unit'] ?? 0) - $discount / $quantity, 2),
+                'quantity' => $left,
+                'rate'     => $rate,
+                'tax_id'   => count($sourceLines) === count($rows) ? ($taxIds[$i] ?? '') : '',
             ], fn ($v) => $v !== '');
         }
 
@@ -1203,6 +1286,26 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants
 
     public function getMappingOptions(string $type, ?string $search = null): array
     {
+        if ($type === \App\Models\ChannelMapping::TYPE_CATEGORY) {
+            try {
+                return array_map(fn (array $c) => ['id' => (string) $c['category_id'], 'label' => $c['name']], $this->categories());
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Zoho categories could not be read: ' . $e->getMessage());
+
+                return [];
+            }
+        }
+
+        if ($type === \App\Models\ChannelMapping::TYPE_TAX) {
+            try {
+                return $this->storeTaxes()->options();
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Zoho taxes could not be read: ' . $e->getMessage());
+
+                return [];
+            }
+        }
+
         if ($type !== \App\Models\ChannelMapping::TYPE_WAREHOUSE && $type !== \App\Models\ChannelMapping::TYPE_ORDER_WAREHOUSE) {
             return [];
         }

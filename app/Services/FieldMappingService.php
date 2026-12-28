@@ -3398,6 +3398,14 @@ namespace App\Services;
                 }
             }
 
+            if ($erp instanceof \App\Services\Erp\CreatesProductCategories
+                && !$this->shouldIncludeMappedValue($payload['categ_id'] ?? null)) {
+                $name = trim((string) ($ecomProduct['productType'] ?? $ecomProduct['product_type'] ?? ''));
+                if ($name !== '') {
+                    $payload['categ_id'] = $erp->productCategoryId($name);
+                }
+            }
+
             if (!$this->shouldIncludeMappedValue($payload['seller_ids'] ?? null)) {
                 $vendor = $this->readEcomField($ecomProduct, $ecomProduct, 'vendor');
                 if ($this->shouldIncludeMappedValue($vendor)) {

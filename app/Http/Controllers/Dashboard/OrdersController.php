@@ -1525,6 +1525,11 @@ class OrdersController extends Controller
     /** Orders visible in the listing that still need an ERP id. */
     private function ordersNeedingErpPush()
     {
+        // A changed order goes back only to the ERP account that holds it.
+        $erpDriver   = $this->settings->erpDriver();
+        $erpAccounts = app(\App\Services\ConnectorAccountContext::class)
+            ->configuredEntityPairs('sales_order', 'ecom_to_erp')->pluck('erp_account_id')->unique()->values();
+
         return SyncMapping::whereIn('entity_type', ['order', 'sales_order'])
             ->whereNotNull('ecom_id')
             ->where(function ($q) {
@@ -1532,16 +1537,19 @@ class OrdersController extends Controller
                     ->orWhereNull('last_sync_direction')
                     ->orWhere('last_sync_direction', '');
             })
-            ->where(function ($q) {
-                $q->whereNull('erp_id')
-                    ->orWhere('erp_id', '')
-                    ->orWhere('erp_id', '0');
-            })
-            ->where(function ($q) {
-                $q->whereIn('ecom_status', SyncEntityState::PUSHABLE_STATUSES)
-                    ->orWhereNull('ecom_status')
-                    ->orWhere('ecom_status', '');
-            });
+            ->where(function ($q) use ($erpDriver, $erpAccounts) {
+                // Not in the ERP yet, or in it and changed in the shop since (edited or cancelled).
+                $q->where(function ($new) {
+                    $new->where(fn ($id) => $id->whereNull('erp_id')->orWhere('erp_id', '')->orWhere('erp_id', '0'))
+                        ->where(fn ($status) => $status->whereIn('ecom_status', SyncEntityState::PUSHABLE_STATUSES)
+                            ->orWhereNull('ecom_status')
+                            ->orWhere('ecom_status', ''));
+                })->orWhere(function ($changed) use ($erpDriver, $erpAccounts) {
+                    $changed->whereIn('ecom_status', [SyncEntityState::STATUS_UPDATED, SyncEntityState::STATUS_FAILED])
+                        ->whereNotNull('erp_id')->where('erp_id', '!=', '')->where('erp_id', '!=', '0')
+                        ->where('erp_driver', $erpDriver)
+                        ->where(fn ($account) => $account->whereNull('erp_account_id')->orWhereIn('erp_account_id', $erpAccounts));
+                });            });
     }
 
     /**

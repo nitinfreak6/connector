@@ -109,9 +109,11 @@ class FetchEcomOrdersOnlyJob implements ShouldQueue
             $fetched++;
         }
 
-        $nextCursor = $latestUpdatedAt
-            ? \Carbon\Carbon::parse($latestUpdatedAt)->utc()->addSecond()->toIso8601String()
-            : now()->utc()->toIso8601String();
+        // The store's order search lags behind by a little, so the cursor stays a few
+        // minutes back: an order not listed yet is still picked up by a later run.
+        $settled    = now()->utc()->subMinutes(5);
+        $latest     = $latestUpdatedAt ? \Carbon\Carbon::parse($latestUpdatedAt)->utc()->addSecond() : $settled;
+        $nextCursor = $latest->min($settled)->toIso8601String();
 
         $state->update([
             'last_ecom_write_date' => $nextCursor,

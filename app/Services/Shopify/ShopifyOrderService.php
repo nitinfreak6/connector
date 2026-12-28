@@ -94,6 +94,7 @@ class ShopifyOrderService
                         name
                         sku
                         quantity
+                        currentQuantity
                         fulfillableQuantity
                         variant {
                             id
@@ -520,9 +521,9 @@ class ShopifyOrderService
         }
         if (!empty($params['updated_at_min'])) {
             // Use updated_at filter — only fetch orders changed since cursor
-            $filters[] = "updated_at:>={$params['updated_at_min']}";
+            $filters[] = "updated_at:>='{$params['updated_at_min']}'";
         } elseif (!empty($params['created_at_min'])) {
-            $filters[] = "created_at:>={$params['created_at_min']}";
+            $filters[] = "created_at:>='{$params['created_at_min']}'";
         }
         $queryStr = implode(' AND ', $filters);
 
@@ -571,7 +572,7 @@ class ShopifyOrderService
             $data  = $this->graphql->query($gqlQuery, [
                 'first' => $batchSize,
                 'after' => $cursor,
-                'query' => "created_at:>={$isoDatetime} status:any",
+                'query' => "created_at:>='{$isoDatetime}' status:any",
             ]);
 
             $edges = $data['orders']['edges'] ?? [];
