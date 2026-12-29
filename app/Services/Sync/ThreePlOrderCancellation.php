@@ -28,6 +28,8 @@ class ThreePlOrderCancellation
         private readonly ConnectorAccountContext $context,
     ) {}
 
+    private const AFTER_DELIVERY = 'Cancelled after delivery, so the 3PL has nothing to stop. Handle the return and refund.';
+
     /** @return array{level: string, message: string} */
     public function run(): array
     {
@@ -69,6 +71,7 @@ class ThreePlOrderCancellation
         $ecom      = app(EcomInterface::class);
         $done      = [];
         $failed    = [];
+        $delivered = [];
 
         foreach ($cancelledInErp as $erpId) {
             $mapping = $mappings->get($erpId);
@@ -78,14 +81,42 @@ class ThreePlOrderCancellation
 
             $label = $mapping->erp_reference ?: "#{$erpId}";
 
+            // A delivered or returned parcel cannot be stopped.
+            if (in_array($mapping->ecom_status, ['delivered', 'returned'], true)) {
+                if ($this->noteAfterDelivery($erp, $mapping, $mapping->ecom_status)) {
+                    $delivered[] = $label;
+                }
+                continue;
+            }
+
             try {
                 $ecom->cancelOrder((string) $mapping->ecom_id, 'Cancelled in ERP');
                 $mapping->update(['ecom_status' => 'cancelled', 'sync_message' => 'Cancelled at the 3PL.']);
                 $this->log($erpId, SyncLog::STATUS_SUCCESS, null);
                 $done[] = $label;
             } catch (\Throwable $e) {
-                $mapping->update(['ecom_status' => 'cancel_failed', 'sync_message' => mb_substr($e->getMessage(), 0, 250)]);
-                $this->log($erpId, SyncLog::STATUS_FAILED, $e->getMessage());
+                // It may have been delivered or cancelled there before this status was read.
+                $outcome = $this->outcome($ecom, $mapping);
+
+                if (in_array($outcome, ['delivered', 'returned'], true)) {
+                    if ($this->noteAfterDelivery($erp, $mapping, $outcome)) {
+                        $delivered[] = $label;
+                    }
+                    continue;
+                }
+
+                if ($outcome === 'cancelled') {
+                    $mapping->update(['ecom_status' => 'cancelled', 'sync_message' => 'Cancelled at the 3PL.']);
+                    $done[] = $label;
+                    continue;
+                }
+
+                // Tried again every run, but logged once per reason.
+                $message = mb_substr($e->getMessage(), 0, 250);
+                if ($mapping->ecom_status !== 'cancel_failed' || $mapping->sync_message !== $message) {
+                    $this->log($erpId, SyncLog::STATUS_FAILED, $e->getMessage());
+                }
+                $mapping->update(['ecom_status' => 'cancel_failed', 'sync_message' => $message]);
                 $failed[] = "{$label}: " . $e->getMessage();
                 Log::warning("ThreePlOrderCancellation: ERP order {$erpId} could not be cancelled at the 3PL: " . $e->getMessage());
             }
@@ -98,8 +129,49 @@ class ThreePlOrderCancellation
         if ($failed !== []) {
             $parts[] = count($failed) . ' could not be cancelled, handle in the 3PL dashboard: ' . implode(' | ', $failed);
         }
+        if ($delivered !== []) {
+            $parts[] = count($delivered) . ' cancelled after delivery, handle the return (' . implode(', ', $delivered) . ')';
+        }
 
-        return ['level' => $failed === [] ? 'success' : 'warning', 'message' => 'Cancellations: ' . implode('. ', $parts) . '.'];
+        if ($parts === []) {
+            return ['level' => 'success', 'message' => 'Cancellations: nothing left to cancel at the 3PL.'];
+        }
+
+        return ['level' => $failed === [] && $delivered === [] ? 'success' : 'warning', 'message' => 'Cancellations: ' . implode('. ', $parts) . '.'];
+    }
+
+    /** Noted once, on the order and in the ERP. False when it already was. */
+    private function noteAfterDelivery(ErpInterface $erp, SyncMapping $mapping, string $status): bool
+    {
+        if ($mapping->sync_message === self::AFTER_DELIVERY) {
+            return false;
+        }
+
+        $mapping->update(['ecom_status' => $status, 'sync_message' => self::AFTER_DELIVERY]);
+        $this->log((string) $mapping->erp_id, SyncLog::STATUS_SKIPPED, self::AFTER_DELIVERY);
+
+        if (method_exists($erp, 'postOrderNote')) {
+            try {
+                $erp->postOrderNote($mapping->erp_id, self::AFTER_DELIVERY);
+            } catch (\Throwable $e) {
+                Log::warning("ThreePlOrderCancellation: note on ERP order {$mapping->erp_id} failed: " . $e->getMessage());
+            }
+        }
+
+        return true;
+    }
+
+    private function outcome(EcomInterface $ecom, SyncMapping $mapping): ?string
+    {
+        if (!method_exists($ecom, 'orderOutcome')) {
+            return null;
+        }
+
+        try {
+            return $ecom->orderOutcome((string) $mapping->ecom_id);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private function log(string $erpId, string $status, ?string $error): void
