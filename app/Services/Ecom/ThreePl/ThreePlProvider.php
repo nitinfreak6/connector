@@ -106,6 +106,27 @@ interface ThreePlProvider
     /** Whether createProduct() passes on an image address ('image_url' on each variant). */
     public function acceptsProductImages(): bool;
 
+    /** Whether an order already sent can be changed (the three methods below). */
+    public function canUpdateOrders(): bool;
+
+    /**
+     * What the 3PL has for an order now.
+     *
+     * @return array{recipient: array<string, mixed>, products: list<array{sku: string, quantity: int}>}
+     */
+    public function orderContents(string $id): array;
+
+    /**
+     * Replace the items of an order. Throws OrderChangeNotSentException once the
+     * parcel can no longer be changed.
+     *
+     * @param  list<array{sku: string, quantity: int}>  $products  the complete list, one row per SKU
+     */
+    public function updateOrderItems(string $id, array $products): void;
+
+    /** Change who and where an order goes to; throws like updateOrderItems(). */
+    public function updateOrderAddress(string $id, array $recipient): void;
+
     /** Whether updateProduct() can change a product the 3PL already has. */
     public function canUpdateProducts(): bool;
 

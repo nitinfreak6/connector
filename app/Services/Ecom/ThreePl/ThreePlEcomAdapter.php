@@ -12,6 +12,7 @@ use App\Services\ProductImageStore;
 use App\Services\SettingsService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
+use App\Services\Sync\SyncPayloadStore;
 use RuntimeException;
 
 /**
@@ -216,15 +217,105 @@ class ThreePlEcomAdapter implements EcomInterface
             throw new RuntimeException('3PL did not return an order id.');
         }
 
+        $this->rememberSent((string) $result['id'], $body);
+
         return $result;
     }
 
+    /**
+     * Pass on changed items or a changed address. The ERP also writes to an order
+     * for other reasons (invoice, tracking), so only a real difference is sent.
+     */
     public function updateOrder(string|int $id, array $updates): array
     {
-        throw new \App\Services\Ecom\OrderChangeNotSentException(
-            "Changed in the ERP after it was sent to the 3PL (#{$id}). The 3PL order was not changed; "
-            . 'change it in the 3PL dashboard if the change matters.'
-        );
+        $id = (string) $id;
+
+        if (!$this->provider()->canUpdateOrders()) {
+            throw new \App\Services\Ecom\OrderChangeNotSentException(
+                "Changed in the ERP after it was sent to the 3PL (#{$id}). The 3PL order was not changed; "
+                . 'change it in the 3PL dashboard if the change matters.'
+            );
+        }
+
+        $body = $this->orderBody($updates);
+        // Compare with what was last sent; a 3PL rewrites addresses its own way.
+        $last = SyncPayloadStore::get('sales_order', 'threepl', $this->sentKey($id))
+            ?? $this->provider()->orderContents($id);
+
+        $want    = $this->comparable($body);
+        $have    = $this->comparable($last);
+        $changed = [];
+        $steps   = [];
+
+        if ($want['items'] !== $have['items']) {
+            $steps['items'] = fn () => $this->provider()->updateOrderItems($id, array_map(
+                fn ($sku, $quantity) => ['sku' => (string) $sku, 'quantity' => $quantity],
+                array_keys($want['items']),
+                $want['items']
+            ));
+        }
+        if ($want['address'] !== $have['address']) {
+            $steps['address'] = fn () => $this->provider()->updateOrderAddress($id, $body['recipient']);
+        }
+
+        // One being refused does not stop the other.
+        $refused = null;
+        foreach ($steps as $part => $send) {
+            try {
+                $send();
+                $changed[] = $part;
+            } catch (\App\Services\Ecom\OrderChangeNotSentException $e) {
+                $refused ??= $e;
+            }
+        }
+
+        // A refusal is remembered too: reported once, not on every later ERP write.
+        $this->rememberSent($id, $body);
+
+        if ($refused !== null) {
+            throw $refused;
+        }
+
+        return ['id' => $id, 'changed' => $changed];
+    }
+
+    /** @return array{items: array<string, int>, address: array<string, string>} */
+    private function comparable(array $order): array
+    {
+        $items = [];
+        foreach ($order['products'] ?? [] as $product) {
+            $sku = (string) ($product['sku'] ?? $product['reference_id'] ?? '');
+            $items[$sku] = ($items[$sku] ?? 0) + (int) ($product['quantity'] ?? 0);
+        }
+        ksort($items);
+
+        $recipient = (array) ($order['recipient'] ?? []);
+        $address   = (array) ($recipient['address'] ?? []);
+        $fields    = ['name' => $recipient['name'] ?? '', 'email' => $recipient['email'] ?? '', 'phone' => $recipient['phone_number'] ?? ''];
+        foreach (['company_name', 'address1', 'address2', 'city', 'state', 'zip_code', 'country'] as $field) {
+            $fields[$field] = $address[$field] ?? '';
+        }
+
+        $fields = array_map(fn ($v) => preg_replace('/[^\p{L}\p{N}]+/u', '', mb_strtolower((string) $v)), $fields);
+
+        if ($fields['country'] === 'us') {
+            $fields['zip_code'] = substr($fields['zip_code'], 0, 5);
+        }
+
+        return ['items' => $items, 'address' => $fields];
+    }
+
+    private function sentKey(string $orderId): string
+    {
+        return 'e' . $this->account()->id . '-' . $orderId;
+    }
+
+    private function rememberSent(string $orderId, array $body): void
+    {
+        SyncPayloadStore::put('sales_order', 'threepl', $this->sentKey($orderId), [
+            'recipient' => $body['recipient'] ?? [],
+            'products'  => $body['products'] ?? [],
+        ]);
     }
 
     public function cancelOrder(string|int $id, ?string $reason = null): void

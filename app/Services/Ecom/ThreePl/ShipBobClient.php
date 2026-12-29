@@ -47,6 +47,11 @@ class ShipBobClient
         return $this->send('PATCH', $path, [], $body, $headers);
     }
 
+    public function put(string $path, array $body, array $headers = []): array
+    {
+        return $this->send('PUT', $path, [], $body, $headers);
+    }
+
     public function delete(string $path): array
     {
         return $this->send('DELETE', $path, [], null, []);
@@ -132,12 +137,15 @@ class ShipBobClient
             throw new RuntimeException($this->errorMessage($method, $path, $response));
         }
 
-        return $response->json() ?? [];
+        // Some replies are a bare string or number; those carry nothing to read.
+        $data = $response->json();
+
+        return is_array($data) ? $data : [];
     }
 
-    private function withoutSecret(?array $data): ?array
+    private function withoutSecret(mixed $data): mixed
     {
-        if ($data !== null && array_key_exists('secret', $data)) {
+        if (is_array($data) && array_key_exists('secret', $data)) {
             $data['secret'] = '(hidden)';
         }
 

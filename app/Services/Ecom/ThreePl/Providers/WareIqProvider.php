@@ -403,6 +403,26 @@ class WareIqProvider implements ThreePlProvider
         return true;
     }
 
+    public function canUpdateOrders(): bool
+    {
+        return false;
+    }
+
+    public function orderContents(string $id): array
+    {
+        throw new RuntimeException('WareIQ orders cannot be changed through this connector.');
+    }
+
+    public function updateOrderItems(string $id, array $products): void
+    {
+        $this->orderContents($id);
+    }
+
+    public function updateOrderAddress(string $id, array $recipient): void
+    {
+        $this->orderContents($id);
+    }
+
     public function canUpdateProducts(): bool
     {
         return false;

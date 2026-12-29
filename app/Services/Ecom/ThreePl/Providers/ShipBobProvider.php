@@ -5,6 +5,7 @@ namespace App\Services\Ecom\ThreePl\Providers;
 use App\Services\Ecom\ThreePl\ShipBobClient;
 use App\Services\Ecom\ThreePl\ThreePlProvider;
 use Illuminate\Support\Facades\Cache;
+use App\Services\Ecom\OrderChangeNotSentException;
 use RuntimeException;
 
 /**
@@ -178,6 +179,114 @@ class ShipBobProvider implements ThreePlProvider
         if (($result['status'] ?? '') !== 'Success') {
             throw new RuntimeException("3PL could not fully cancel order #{$id}. Check it in the 3PL dashboard.");
         }
+    }
+
+    // ── Changing a sent order ─────────────────────────────────────────────
+    // ShipBob has no order update: the address and the items are changed on the
+    // shipment, until it is packed.
+
+    public function canUpdateOrders(): bool
+    {
+        return true;
+    }
+
+    public function orderContents(string $id): array
+    {
+        $shipments = $this->openShipments($id);
+        $products  = [];
+
+        foreach ($shipments as $shipment) {
+            foreach ($shipment['products'] ?? [] as $product) {
+                $products[] = [
+                    'sku'      => (string) ($product['sku'] ?? $product['reference_id'] ?? ''),
+                    'quantity' => (int) array_sum(array_column($product['inventory_items'] ?? [], 'quantity')),
+                ];
+            }
+        }
+
+        return ['recipient' => (array) ($shipments[0]['recipient'] ?? []), 'products' => $products];
+    }
+
+    public function updateOrderItems(string $id, array $products): void
+    {
+        $shipments = $this->openShipments($id);
+
+        // Which parcel an item belongs to cannot be decided from here.
+        if (count($shipments) !== 1) {
+            throw $this->notChanged($id, 'it is split into several shipments');
+        }
+
+        $this->changeShipment($id, fn () => $this->client->post(
+            '/shipment/' . rawurlencode((string) $shipments[0]['id']) . ':updateLineItemsBySku',
+            ['items' => $products]
+        ));
+    }
+
+    public function updateOrderAddress(string $id, array $recipient): void
+    {
+        $address = (array) ($recipient['address'] ?? []);
+        $body    = array_filter([
+            'recipient_name'  => $recipient['name'] ?? null,
+            'company_name'    => $address['company_name'] ?? null,
+            'street_address1' => $address['address1'] ?? null,
+            'city'            => $address['city'] ?? null,
+            'state'           => $address['state'] ?? null,
+            'zip_code'        => $address['zip_code'] ?? null,
+            'country_code'    => $address['country'] ?? null,
+            'email'           => $recipient['email'] ?? null,
+            'phone_number'    => $recipient['phone_number'] ?? null,
+        ], fn ($value) => $value !== null && $value !== '');
+        // Always sent, so a removed second line is cleared.
+        $body['street_address2'] = (string) ($address['address2'] ?? '');
+
+        foreach ($this->openShipments($id) as $shipment) {
+            $this->changeShipment($id, fn () => $this->client->put(
+                '/shipment/' . rawurlencode((string) $shipment['id']) . ':updateAddress',
+                $body
+            ));
+        }
+    }
+
+    /** @return non-empty-list<array<string, mixed>> the parcels that are not cancelled */
+    private function openShipments(string $id): array
+    {
+        $shipments = array_values(array_filter(
+            (array) ($this->getOrder($id)['shipments'] ?? []),
+            fn ($s) => is_array($s) && !in_array($s['status'] ?? '', self::DEAD_SHIPMENTS, true)
+        ));
+
+        if ($shipments === []) {
+            throw $this->notChanged($id, 'it has no open shipment');
+        }
+
+        return $shipments;
+    }
+
+    /** ShipBob answers 200 with is_success false, or an error naming the shipment's state. */
+    private function changeShipment(string $id, \Closure $call): void
+    {
+        try {
+            $result = $call();
+        } catch (RuntimeException $e) {
+            if (preg_match('/already.?(packed|shipped|picked)|shipment.?(packed|shipped|cancelled|completed)/i', $e->getMessage(), $match)) {
+                throw $this->notChanged($id, strtolower(str_replace('_', ' ', $match[0])));
+            }
+            throw $e;
+        }
+
+        if (($result['is_success'] ?? false) !== true) {
+            $error = $result['error'] ?? null;
+            throw $this->notChanged($id, is_array($error)
+                ? (string) ($error['message'] ?? $error['error_code'] ?? $error['code'] ?? json_encode($error))
+                : 'no reason given');
+        }
+    }
+
+    private function notChanged(string $id, string $reason): OrderChangeNotSentException
+    {
+        return new OrderChangeNotSentException(
+            "3PL could not change order #{$id} ({$reason}). Change it in the 3PL dashboard if it matters."
+        );
     }
 
     // ── Stock and shipments ───────────────────────────────────────────────
