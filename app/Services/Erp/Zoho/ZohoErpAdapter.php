@@ -750,9 +750,17 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants, \App\Service
             return;
         }
 
-        // A line that stays keeps its id; one left out is removed by Zoho.
-        $ids = collect($order['line_items'] ?? [])->mapWithKeys(fn (array $l) => [$key($l) => $l['line_item_id']]);
-        $lines = array_map(fn (array $l) => $ids->has($key($l)) ? ['line_item_id' => $ids[$key($l)]] + $l : $l, $lines);
+        // A line that stays keeps its id; one left out is removed by Zoho. The same item
+        // can be on two lines, so each id is handed out once.
+        $ids = [];
+        foreach ($order['line_items'] ?? [] as $line) {
+            $ids[$key($line)][] = $line['line_item_id'];
+        }
+        foreach ($lines as $i => $line) {
+            if (!empty($ids[$key($line)])) {
+                $lines[$i] = ['line_item_id' => array_shift($ids[$key($line)])] + $line;
+            }
+        }
 
         $this->zoho->put("salesorders/{$order['salesorder_id']}", array_filter([
             'customer_id'      => (string) $order['customer_id'],
