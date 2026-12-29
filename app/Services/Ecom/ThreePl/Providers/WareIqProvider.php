@@ -2,6 +2,7 @@
 
 namespace App\Services\Ecom\ThreePl\Providers;
 
+use App\Services\Ecom\OrderChangeNotSentException;
 use App\Services\Ecom\ThreePl\ThreePlProvider;
 use App\Services\Ecom\ThreePl\WareIqClient;
 use Carbon\Carbon;
@@ -14,12 +15,16 @@ use RuntimeException;
  * - a WareIQ product is one SKU (no variants), so each variant becomes a product;
  * - the SKU doubles as the inventory id: stock is read per SKU;
  * - orders are found by their own order id with a search, and cancelled by unique_id;
- * - WareIQ has no product update call, so a changed product must be edited in the dashboard.
+ * - WareIQ has no product update call, so a changed product must be edited in the dashboard;
+ * - a sent order's items cannot be changed; its address only with send_address_changes on.
  */
 class WareIqProvider implements ThreePlProvider
 {
     /** WareIQ order statuses that mean the parcel has left the warehouse. */
     private const SHIPPED_STATUSES = ['SHIPPED', 'IN TRANSIT', 'DISPATCHED', 'PENDING', 'DELIVERED'];
+
+    /** Statuses before a courier label exists, so a changed address still reaches the parcel. */
+    private const ADDRESS_STATUSES = ['NEW', 'NOT SHIPPED'];
 
     private readonly WareIqClient $client;
 
@@ -405,22 +410,84 @@ class WareIqProvider implements ThreePlProvider
 
     public function canUpdateOrders(): bool
     {
-        return false;
+        return (bool) config('connectors.ecom.3pl.providers.wareiq.send_address_changes', false);
     }
 
     public function orderContents(string $id): array
     {
-        throw new RuntimeException('WareIQ orders cannot be changed through this connector.');
+        $order    = $this->getOrder($id);
+        $customer = (array) ($order['customer_details'] ?? []);
+
+        // No name: WareIQ reads back only the first name, so it cannot be compared.
+        $recipient = [
+            'address' => [
+                'address1' => (string) ($customer['address_one'] ?? ''),
+                'address2' => (string) ($customer['address_two'] ?? ''),
+                'city'     => (string) ($customer['city'] ?? ''),
+                'state'    => (string) ($customer['state'] ?? ''),
+                'zip_code' => (string) ($customer['pincode'] ?? ''),
+                'country'  => (string) ($customer['country'] ?? ''),
+            ],
+        ];
+
+        // WareIQ hides part of the email and phone; a hidden value is left out.
+        foreach (['email' => 'email', 'phone_number' => 'phone'] as $field => $key) {
+            $value = (string) ($customer[$key] ?? '');
+            if (!str_contains(strtolower($value), 'xxx')) {
+                $recipient[$field] = $value;
+            }
+        }
+
+        return [
+            'recipient' => $recipient,
+            'products'  => array_map(fn (array $p) => [
+                'sku'      => (string) ($p['sku'] ?? ''),
+                'quantity' => (int) ($p['quantity'] ?? 0),
+            ], $order['product_details'] ?? []),
+        ];
     }
 
+    /** WareIQ's API has no call that changes the items of an order. */
     public function updateOrderItems(string $id, array $products): void
     {
-        $this->orderContents($id);
+        throw new OrderChangeNotSentException(
+            "WareIQ cannot change the items of order #{$id}. Change it in the WareIQ dashboard if it matters."
+        );
     }
 
     public function updateOrderAddress(string $id, array $recipient): void
     {
-        $this->orderContents($id);
+        $status = strtoupper(trim((string) ($this->getOrder($id)['status'] ?? '')));
+
+        if (!in_array($status, self::ADDRESS_STATUSES, true)) {
+            throw new OrderChangeNotSentException(
+                "WareIQ order #{$id} is {$status}, so its address was not changed. Change it in the WareIQ dashboard if it matters."
+            );
+        }
+
+        $address = (array) ($recipient['address'] ?? []);
+        $body    = array_filter([
+            'full_name'      => $recipient['name'] ?? null,
+            'customer_email' => $recipient['email'] ?? null,
+            'customer_phone' => $recipient['phone_number'] ?? null,
+            'address1'       => $address['address1'] ?? null,
+            'city'           => $address['city'] ?? null,
+            'pincode'        => $address['zip_code'] ?? null,
+            'state'          => $address['state'] ?? null,
+            'country'        => $address['country'] ?? null,
+        ], fn ($value) => $value !== null && $value !== '');
+
+        // The second line is always sent, so a removed one is cleared.
+        $result = $this->client->post('/orders/v2/update/customer_info', [
+            'unique_id' => (int) $id,
+            'address2'  => (string) ($address['address2'] ?? ''),
+        ] + $body);
+
+        if (strtolower((string) ($result['status'] ?? '')) !== 'success') {
+            throw new OrderChangeNotSentException(
+                "WareIQ did not change the address of order #{$id}: " . ($result['msg'] ?? $result['message'] ?? 'no reason given')
+            );
+        }
     }
 
     public function canUpdateProducts(): bool

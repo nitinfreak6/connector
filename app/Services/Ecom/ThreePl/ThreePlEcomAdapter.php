@@ -239,12 +239,21 @@ class ThreePlEcomAdapter implements EcomInterface
 
         $body = $this->orderBody($updates);
         // Compare with what was last sent; a 3PL rewrites addresses its own way.
-        $last = SyncPayloadStore::get('sales_order', 'threepl', $this->sentKey($id))
-            ?? $this->provider()->orderContents($id);
+        $sent = SyncPayloadStore::get('sales_order', 'threepl', $this->sentKey($id));
+        $last = $sent ?? $this->provider()->orderContents($id);
 
         $want    = $this->comparable($body);
         $have    = $this->comparable($last);
         $changed = [];
+
+        // A value the 3PL hides (no key in its reply) cannot be compared.
+        if ($sent === null) {
+            foreach (['name' => 'name', 'email' => 'email', 'phone' => 'phone_number'] as $field => $key) {
+                if (!array_key_exists($key, (array) ($last['recipient'] ?? []))) {
+                    unset($want['address'][$field], $have['address'][$field]);
+                }
+            }
+        }
         $steps   = [];
 
         if ($want['items'] !== $have['items']) {
@@ -259,21 +268,21 @@ class ThreePlEcomAdapter implements EcomInterface
         }
 
         // One being refused does not stop the other.
-        $refused = null;
+        $refused = [];
         foreach ($steps as $part => $send) {
             try {
                 $send();
                 $changed[] = $part;
             } catch (\App\Services\Ecom\OrderChangeNotSentException $e) {
-                $refused ??= $e;
+                $refused[$e->getMessage()] = $e->getMessage();
             }
         }
 
         // A refusal is remembered too: reported once, not on every later ERP write.
         $this->rememberSent($id, $body);
 
-        if ($refused !== null) {
-            throw $refused;
+        if ($refused !== []) {
+            throw new \App\Services\Ecom\OrderChangeNotSentException(implode(' ', $refused));
         }
 
         return ['id' => $id, 'changed' => $changed];

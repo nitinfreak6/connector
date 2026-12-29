@@ -291,6 +291,9 @@ return [
                 'origin_state' => env('WAREIQ_ORIGIN_STATE', ''),
                 // Pickup point (its prefix) orders ship from; empty = the account's only active one.
                 'pickup_prefix' => env('WAREIQ_PICKUP_PREFIX', ''),
+                    // Pass a changed delivery address on to a sent order. Off: WareIQ's
+                    // update call answered every request with a server error (Dec 2026).
+                    'send_address_changes' => (bool) env('WAREIQ_ADDRESS_CHANGES', false),
                     'api_hosts'   => [
                         'production' => env('WAREIQ_URL', 'https://track.wareiq.com'),
                     ],
