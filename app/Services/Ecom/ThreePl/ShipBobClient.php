@@ -101,7 +101,8 @@ class ShipBobClient
 
         $path  = (string) parse_url($next, PHP_URL_PATH);
         $query = (string) parse_url($next, PHP_URL_QUERY);
-        $path  = preg_replace('#^/?' . preg_quote($this->version, '#') . '(?=/|$)#', '', $path);
+        // ShipBob may write the link with another API version (the returns list does).
+        $path  = preg_replace('#^/?(\d{4}-\d{2}|[12]\.0)(?=/|$)#', '', $path);
 
         return '/' . ltrim((string) $path, '/') . ($query !== '' ? "?{$query}" : '');
     }

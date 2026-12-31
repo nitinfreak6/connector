@@ -16,6 +16,8 @@
 |   POST /_fake/ship   {"order_id": 5000001, "carrier": "UPS", "tracking_number": "1Z..."}
 |                      add "partial": true to ship only the first line; call again to ship the rest
 |   POST /_fake/deliver {"order_id": 5000001}   mark its shipped parcels as delivered
+|   POST /_fake/return {"order_id": 5000001, "status": "Awaiting Arrival"}   return its first parcel;
+|                      call again with "Arrived", "Completed" or "Cancelled" to move it on
 |   GET  /_fake/state  everything stored
 |   POST /_fake/reset  start empty
 |
@@ -285,6 +287,40 @@ if (str_starts_with($uri, '/_fake/')) {
         fake_reply(200, ['delivered_shipments' => $count, 'order' => $state['orders'][$id]]);
     }
 
+    if ($action === 'return' && $method === 'POST') {
+        // Creates a return of an order's first shipment, or moves it on:
+        // {"reference_id": "SO1", "status": "Awaiting Arrival|Arrived|Completed|Cancelled"}
+        $id = fake_find_order($state, $body);
+        if ($id === null || empty($state['orders'][$id]['shipments'])) {
+            fake_error(404, 'No shipped order found.');
+        }
+        $shipment = $state['orders'][$id]['shipments'][0];
+        $key      = (string) $shipment['id'];
+        $status   = (string) ($body['status'] ?? 'Awaiting Arrival');
+
+        $return = $state['returns'][$key] ?? [
+            'id'                   => fake_id($state),
+            'original_shipment_id' => $shipment['id'],
+            'store_order_id'       => $state['orders'][$id]['reference_id'],
+            'return_type'          => (string) ($body['return_type'] ?? 'Customer Generated'),
+            'insert_date'          => fake_now(),
+            'inventory'            => array_map(fn ($p) => [
+                'sku' => $p['sku'], 'name' => $p['name'] ?? $p['sku'],
+                'quantity' => array_sum(array_column($p['inventory_items'] ?? [], 'quantity')), 'action_taken' => [],
+            ], $shipment['products'] ?? []),
+        ];
+        $return['status'] = $status;
+        if ($status === 'Completed') {
+            foreach ($return['inventory'] as &$item) {
+                $item['action_taken'] = [['action' => 'Restock', 'quantity_processed' => $item['quantity']]];
+            }
+            unset($item);
+        }
+        $state['returns'][$key] = $return;
+        fake_state_save($stateFile, $state);
+        fake_reply(200, $return);
+    }
+
     fake_error(404, 'Unknown test control.');
 }
 
@@ -466,6 +502,25 @@ if ($path === '/order' && $method === 'POST') {
     $state['orders'][(string) $id] = $order;
     fake_state_save($stateFile, $state);
     fake_reply(201, $order);
+}
+
+// Returns and single shipments
+if ($path === '/return' && $method === 'GET') {
+    $page = fake_page(array_values($state['returns'] ?? []), $query);
+    fake_state_save($stateFile, $state);
+    fake_reply(200, $page);
+}
+
+if (preg_match('#^/shipment/(\d+)$#', $path, $om) && $method === 'GET') {
+    foreach ($state['orders'] as $order) {
+        foreach ($order['shipments'] as $shipment) {
+            if ((string) $shipment['id'] === $om[1]) {
+                fake_state_save($stateFile, $state);
+                fake_reply(200, $shipment);
+            }
+        }
+    }
+    fake_error(404, 'Shipment not found.');
 }
 
 if (preg_match('#^/order/(\d+)$#', $path, $om) && $method === 'GET') {

@@ -475,6 +475,76 @@ class ShipBobProvider implements ThreePlProvider
         return $live === [] ? null : 'delivered';
     }
 
+    // ── Returns ───────────────────────────────────────────────────────────
+
+    /** ShipBob return status => stage. */
+    private const RETURN_STAGES = [
+        'awaitingarrival' => 'expected',
+        'arrived'         => 'arrived',
+        'processing'      => 'arrived',
+        'completed'       => 'completed',
+        'cancelled'       => 'cancelled',
+    ];
+
+    public function returns(): array
+    {
+        // Returns created in this period; older ones are settled and not read again.
+        $days = max(1, (int) config('connectors.ecom.3pl.providers.shipbob.returns_days', 90));
+        $rows = [];
+
+        foreach ($this->client->items('/return', ['StartDate' => now()->subDays($days)->toDateString(), 'Limit' => 100]) as $return) {
+            $stage = self::RETURN_STAGES[$this->plainWord($return['status'] ?? '')] ?? null;
+            if ($stage === null || empty($return['id'])) {
+                continue;
+            }
+
+            $rows[] = [
+                'id'              => (string) $return['id'],
+                'stage'           => $stage,
+                'to_sender'       => in_array($this->plainWord($return['return_type'] ?? ''), ['rts', 'returntosender'], true),
+                'shipment_id'     => (string) ($return['original_shipment_id'] ?? ''),
+                'reference'       => (string) ($return['store_order_id'] ?? ''),
+                'tracking_number' => $return['tracking_number'] ?? null,
+                'items'           => array_map(fn (array $item) => [
+                    'sku'      => (string) ($item['sku'] ?? ''),
+                    'name'     => (string) ($item['name'] ?? $item['sku'] ?? ''),
+                    'quantity' => (int) ($item['quantity'] ?? 0),
+                    'actions'  => $this->returnActions((array) ($item['action_taken'] ?? [])),
+                ], array_values((array) ($return['inventory'] ?? []))),
+            ];
+        }
+
+        return $rows;
+    }
+
+    public function shipmentOrderId(string $shipmentId): ?string
+    {
+        $orderId = $this->client->get('/shipment/' . rawurlencode($shipmentId))['order_id'] ?? null;
+
+        return $orderId ? (string) $orderId : null;
+    }
+
+    /** "Awaiting Arrival" and "AwaitingArrival" are the same value; ShipBob sends both forms. */
+    private function plainWord(mixed $value): string
+    {
+        return (string) preg_replace('/[^a-z]/', '', strtolower((string) $value));
+    }
+
+    /** @return list<string> e.g. ["Restock 2", "Dispose 1"]; action numbers without a name are left out */
+    private function returnActions(array $taken): array
+    {
+        $actions = [];
+
+        foreach ($taken as $done) {
+            $action = trim((string) ($done['action'] ?? ''));
+            if ($action !== '' && !is_numeric($action)) {
+                $actions[] = trim($action . ' ' . ($done['quantity_processed'] ?? ''));
+            }
+        }
+
+        return $actions;
+    }
+
     // ── Webhook subscriptions (API 2026-07: POST/GET/DELETE /webhook) ─────
 
     /** Events that change what the connector reports: shipped, delivered, cancelled. */

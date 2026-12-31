@@ -226,6 +226,11 @@ class ScheduledSyncRunner
 
         if ($steps !== [] && $this->settings->isFulfillmentProvider()) {
             $steps[] = app(ThreePlStatusSync::class)->run($onlyEcomOrderId);
+
+            // A webhook is about one order; returns are read on the full run.
+            if ($onlyEcomOrderId === null && ($returns = app(ThreePlReturnSync::class)->run()) !== null) {
+                $steps[] = $returns;
+            }
         }
 
         // A store's orders that a 3PL shipped get the 3PL's tracking.

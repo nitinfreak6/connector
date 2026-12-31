@@ -347,6 +347,17 @@ class WareIqProvider implements ThreePlProvider
         return null;
     }
 
+    /** WareIQ has no returns list; a return to the sender (RTO) comes from orderOutcome(). */
+    public function returns(): array
+    {
+        return [];
+    }
+
+    public function shipmentOrderId(string $shipmentId): ?string
+    {
+        return null;
+    }
+
     public function orderOutcome(string $id): ?string
     {
         $status = strtoupper(trim((string) ($this->getOrder($id)['status'] ?? '')));

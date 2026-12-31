@@ -165,4 +165,18 @@ interface ThreePlProvider
      * orderOutcome() for the same order.
      */
     public function orderProblem(string $id): ?string;
+
+    /**
+     * Parcels coming back, or already back, at the 3PL. Each return:
+     * ['id', 'stage' ('expected', 'arrived', 'completed' or 'cancelled'), 'to_sender' (bool),
+     *  'shipment_id', 'reference' (our order number, when known), 'tracking_number',
+     *  'items' => [['sku', 'name', 'quantity', 'actions' => what was done with them, e.g. "Restock 1"]]]
+     * Empty when this 3PL does not list returns (it may still report 'returned' from orderOutcome()).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function returns(): array;
+
+    /** The order a shipment (parcel) belongs to, or null when unknown. */
+    public function shipmentOrderId(string $shipmentId): ?string;
 }

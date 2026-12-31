@@ -343,6 +343,17 @@ class ThreePlEcomAdapter implements EcomInterface
         return $this->provider()->orderProblem((string) $id);
     }
 
+    /** @return list<array<string, mixed>> see ThreePlProvider::returns() */
+    public function returns(): array
+    {
+        return $this->provider()->returns();
+    }
+
+    public function shipmentOrderId(string $shipmentId): ?string
+    {
+        return $this->provider()->shipmentOrderId($shipmentId);
+    }
+
     // ── Inventory ─────────────────────────────────────────────────────────
 
     public function updateInventory(string|int $variantId, int $quantity, ?string $locationId = null, ?array $mappedPayload = null): void

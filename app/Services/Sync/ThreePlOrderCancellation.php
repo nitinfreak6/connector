@@ -28,7 +28,7 @@ class ThreePlOrderCancellation
         private readonly ConnectorAccountContext $context,
     ) {}
 
-    private const AFTER_DELIVERY = 'Cancelled after delivery, so the 3PL has nothing to stop. Handle the return and refund.';
+    public const AFTER_DELIVERY ='Cancelled after delivery, so the 3PL has nothing to stop. Handle the return and refund.';
 
     /** @return array{level: string, message: string} */
     public function run(): array

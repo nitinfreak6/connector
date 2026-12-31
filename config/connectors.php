@@ -272,6 +272,8 @@ return [
                     // ShipBob wants ounces; this turns the ERP's weight into ounces
                     // (ERP in kg: 35.27396, ERP in lb: 16).
                     'weight_factor' => (float) env('SHIPBOB_WEIGHT_FACTOR', 35.27396),
+                    // Returns created in this many days are watched for changes.
+                    'returns_days' => (int) env('SHIPBOB_RETURNS_DAYS', 90),
                     'packaging'   => [
                         'requirement_id'   => (int) env('SHIPBOB_PACKAGING_REQUIREMENT_ID', 1),
                         'material_type_id' => (int) env('SHIPBOB_PACKAGING_MATERIAL_TYPE_ID', 1),
