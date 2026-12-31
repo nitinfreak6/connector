@@ -46,7 +46,7 @@ The fake follows our reading of ShipBob's docs, so real-API behaviour still need
 
 ## Limits
 
-- An order cannot be edited from here after it is sent. Change it in the 3PL dashboard.
+- Changes to a sent order (items and delivery address) are passed on to ShipBob only, until the parcel is picked. An order split into several shipments cannot have its items changed, and WareIQ orders are not edited. Make those changes in the 3PL dashboard. See "What happens after an order is sent".
 - Orders are routed to a 3PL by the order's warehouse only, not by country, product or stock level. A 3PL account takes one warehouse per Odoo account.
 - Webhooks (instant updates): WareIQ and ShipBob (API 2026-07 subscriptions); the older ShipBob 1.0/2.0 webhooks are refused (no documented signature).
 - Shipping method is the fixed value `Standard`, type `DTC` (edit in Field Config).
