@@ -625,7 +625,7 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants, \App\Service
         $lines = $this->orderLinesToWrite((array) ($data['order_line'] ?? []), $reference, $sourceOrder, $taxes['lines']);
         $date  = !empty($data['date_order']) ? Carbon::parse((string) $data['date_order']) : now();
 
-        $order = $this->zoho->post('salesorders', array_filter([
+        [$reply, $taxLeftOut] = $this->writeWithTax(fn (array $body) => $this->zoho->post('salesorders', $body), array_filter([
             'customer_id'      => $customerId,
             'reference_number' => $reference,
             'date'             => $date->toDateString(),
@@ -633,9 +633,10 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants, \App\Service
             'shipping_charge'  => (float) ($data['shipping_charges'] ?? 0) ?: null,
             'is_inclusive_tax' => $taxes['inclusive'] ?: null,
             'shipping_charge_tax_id' => (float) ($data['shipping_charges'] ?? 0) > 0 ? $taxes['shipping'] : null,
-        ]))['salesorder'];
+        ]));
 
-        $id = (string) $order['salesorder_id'];
+        $order = $reply['salesorder'];
+        $id    = (string) $order['salesorder_id'];
 
         $this->setShippingAddress($id, (array) ($data['shipping_address'] ?? []));
         $this->confirmOrder($id);
@@ -647,9 +648,17 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants, \App\Service
         // Taxes and discounts Zoho was not given must not pass unnoticed.
         $shop = (float) ($data['order_total'] ?? 0);
         $zoho = (float) ($order['total'] ?? 0);
+        $notes = [];
         if ($shop > 0 && abs($shop - $zoho) >= 0.01) {
             $missing = $taxes['missing'] === [] ? '' : ' No Zoho tax for ' . implode('; ', $taxes['missing']) . ': add it in Zoho or map it under Mappings.';
-            $this->postOrderNote($id, "Check the total: the web shop order is {$shop}, this Zoho order is {$zoho}.{$missing}");
+            $notes[] = "Check the total: the web shop order is {$shop}, this Zoho order is {$zoho}.{$missing}";
+        }
+        // Said even when the total matches (prices with tax included), as no tax is shown.
+        if ($taxLeftOut) {
+            $notes[] = 'Tax was not added: tax (GST) is switched off in Zoho. Switch it on in the Zoho tax settings.';
+        }
+        if ($notes !== []) {
+            $this->postOrderNote($id, implode(' ', $notes));
         }
 
         $this->memo = [];
@@ -762,11 +771,36 @@ class ZohoErpAdapter implements ErpInterface, TakesProductVariants, \App\Service
             }
         }
 
-        $this->zoho->put("salesorders/{$order['salesorder_id']}", array_filter([
+        $this->writeWithTax(fn (array $body) => $this->zoho->put("salesorders/{$order['salesorder_id']}", $body), array_filter([
             'customer_id'      => (string) $order['customer_id'],
             'line_items'       => $lines,
             'is_inclusive_tax' => $taxes['inclusive'] ?: null,
         ]));
+    }
+
+    /**
+     * A Zoho organization can hold tax rates while tax is switched off (India: GST),
+     * and then refuses any order that carries one. The order must still arrive, so it
+     * is written again without tax.
+     *
+     * @return array{0: array<string, mixed>, 1: bool} Zoho's reply and whether tax was left out
+     */
+    private function writeWithTax(\Closure $write, array $body): array
+    {
+        try {
+            return [$write($body), false];
+        } catch (RuntimeException $e) {
+            if (!preg_match('/tax related operations|enable (GST|tax)/i', $e->getMessage())) {
+                throw $e;
+            }
+
+            \Illuminate\Support\Facades\Log::warning('Zoho has tax switched off, order written without tax: ' . $e->getMessage());
+
+            unset($body['is_inclusive_tax'], $body['shipping_charge_tax_id']);
+            $body['line_items'] = array_map(fn (array $line) => array_diff_key($line, ['tax_id' => true]), $body['line_items']);
+
+            return [$write($body), true];
+        }
     }
 
     /** @return list<array<string, mixed>> */

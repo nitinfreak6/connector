@@ -143,6 +143,14 @@ Use the **Odoo base URL only** — no `/web`, `/public`, or Laravel connector UR
 
 ---
 
+## Zoho Inventory taxes
+
+Store order taxes are matched to Zoho tax rates (Mappings first, else the same rate). Where tax
+is switched off in the Zoho organization (India: GST, which needs a GSTIN), Zoho refuses a taxed
+order even if tax rates exist. The order is then sent without tax, with a comment on it saying so.
+
+---
+
 ## Production deployment (cPanel / Bluehost)
 
 Example install path:
